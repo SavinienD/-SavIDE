@@ -20,6 +20,8 @@ import { infoBulleNumero } from "../axe/raccourcis";
 import { agentsApi } from "./agents/agentsApi";
 import { dossierAuTravail, majSessionsEnCours, sessionsEnCours } from "../lib/toursActifs";
 import { WindowControls, isWindowsPlatform } from "./WindowControls";
+import { useActivite, useComptesDossiers } from "../lib/useActivite"; // indic-travail
+import { compteDossierCloud, conversationOccupee, occupe, texteConversation, texteEnCours } from "../lib/activiteDossiers";
 import {
   conversationTitle,
   displayPath,
@@ -68,6 +70,10 @@ export function Welcome({ onPick, onFreeChat, onCloudFolder, error, avis, derive
     return () => { annule = true; };
   }, [cloud?.connected, cloud?.connectionId]);
   const [recents, setRecents] = useState<RecentWorkspace[]>([]);
+  // indic-travail — sous-agents, guets, agents CLI : le rond tourne aussi pour eux.
+  const activiteLocale = useActivite();
+  const compteDossierRecent = useComptesDossiers(recents.map((r) => r.path));
+  const activiteCloud = useActivite(cloud?.connected ? cloud.connectionId || CLOUD_CONNECTION : null);
   const [chats, setChats] = useState<FreechatRow[]>([]);
   // dossier des conversations sans dossier (pour « Supprimer » = archiver, comme dans l'appli),
   // conversation dont la croix attend la confirmation, message d'échec.
@@ -249,9 +255,18 @@ export function Welcome({ onPick, onFreeChat, onCloudFolder, error, avis, derive
             ) : (
               <span style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
                 <button className="axc-btn" onClick={() => onCloudFolder?.("")}>Racine de l'espace</button>
-                {cloudDirs.map((d) => (
-                  <button key={d} className="axc-btn" onClick={() => onCloudFolder?.(d)}>{d}</button>
-                ))}
+                {cloudDirs.map((d) => {
+                  // indic-travail — dossier du cloud où quelque chose travaille : petit rond devant le nom.
+                  const c = compteDossierCloud(activiteCloud, d);
+                  const travail = occupe(c);
+                  return (
+                    <button key={d} className="axc-btn" data-travail={travail ? "true" : undefined}
+                      title={travail ? texteEnCours(c) : undefined} onClick={() => onCloudFolder?.(d)}>
+                      {travail && <span className="onglets-chat__spinner" role="status" aria-label={texteEnCours(c)} style={{ marginRight: 6 }} />}
+                      {d}
+                    </button>
+                  );
+                })}
               </span>
             )}
           </div>) : null}
@@ -279,7 +294,8 @@ export function Welcome({ onPick, onFreeChat, onCloudFolder, error, avis, derive
             {chats.length > 0 ? (
               <div className="welcome__recents" data-liste="conversations">
                 {chats.map((chat) => {
-                  const isActive = active.conversations.has(chat.id);
+                  const isActive = active.conversations.has(chat.id) || conversationOccupee(activiteLocale, chat.id);
+                  const enCoursTexte = isActive ? texteConversation(activiteLocale, chat.id, active.conversations.has(chat.id)) : "";
                   const titre = conversationTitle(chat.title);
                   const confirmer = aConfirmer === chat.id;
                   return (
@@ -287,12 +303,12 @@ export function Welcome({ onPick, onFreeChat, onCloudFolder, error, avis, derive
                     <button
                       className="welcome__recent"
                       data-active={isActive ? "true" : "false"}
-                      title={titre}
+                      title={enCoursTexte ? `${titre}\n${enCoursTexte}` : titre}
                       onClick={() => onFreeChat({ conversationId: chat.id })}
                     >
                       <span className="welcome__recent-icon">
                         {isActive ? (
-                          <span className="welcome__recent-spinner" role="status" aria-label="Agent en cours" />
+                          <span className="welcome__recent-spinner" role="status" aria-label={enCoursTexte || "Agent en cours"} />
                         ) : (
                           <Icon icon="solar:chat-round-dots-linear" width={18} height={18} />
                         )}
@@ -335,7 +351,9 @@ export function Welcome({ onPick, onFreeChat, onCloudFolder, error, avis, derive
             {recents.length > 0 ? (
               <div className="welcome__recents" data-liste="dossiers">
                 {recents.map((recent, i) => {
-                  const isActive = dossierAuTravail(recent.path, active.workspaces, service);
+                  const compte = compteDossierRecent(recent.path);
+                  const isActive = dossierAuTravail(recent.path, active.workspaces, service) || occupe(compte);
+                  const enCoursTexte = isActive ? texteEnCours(compte) || "En cours : 1 conversation" : "";
                   const nom = recent.name || deriveName(recent.path);
                   // Les 9 premiers (épinglés d'abord) : numéro de Ctrl+1…9 (⌘1…9) sur la carte et dans l'info-bulle.
                   const numero = i < 9 ? i + 1 : null;
@@ -377,14 +395,14 @@ export function Welcome({ onPick, onFreeChat, onCloudFolder, error, avis, derive
                         recent.absent
                           ? `${nom} est introuvable à son emplacement`
                           : numero
-                            ? infoBulleNumero(`Ouvrir ${nom}`, "dossierRecent", numero)
-                            : undefined
+                            ? infoBulleNumero(`Ouvrir ${nom}`, "dossierRecent", numero) + (enCoursTexte ? `\n${enCoursTexte}` : "")
+                            : enCoursTexte || undefined
                       }
                       onClick={() => onPick(recent.path)}
                     >
                       <span className="welcome__recent-icon">
                         {isActive ? (
-                          <span className="welcome__recent-spinner" role="status" aria-label="Agent en cours" />
+                          <span className="welcome__recent-spinner" role="status" aria-label={enCoursTexte || "Agent en cours"} />
                         ) : (
                           <Icon icon="solar:folder-bold-duotone" width={18} height={18} />
                         )}

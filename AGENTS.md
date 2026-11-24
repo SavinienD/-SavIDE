@@ -193,6 +193,7 @@ Code map:
 │   │   ├── src
 │   │   │   ├── auth.rs # remote — remote-auth.json : mots de passe argon2, jetons SHA-256, CLI set-password/token/auth
 │   │   │   ├── automatisations.rs # automatisations — prompts planifiés : <données>/automatisations.json, RPC automatisations.*, planificateur (tic 10 s, rattrapage, jamais deux exécutions), garde le service en vie
+│   │   │   ├── activite_rpc.rs # indic-travail — RPC activite.etat : guets, mode sans fin, relance /goal (session_state) et agents CLI en cours par dossier
 │   │   │   ├── automatisations_horaire.rs # horaires (tous les jours, jours de la semaine, toutes les N heures, cron) -> prochaine exécution, en clair
 │   │   │   ├── automatisations_execution.rs # une exécution : conversation (nouvelle ou la même), suivi, bilan lu dans le journal
 │   │   │   ├── automatisations_tests.rs # tests avec une horloge simulée
@@ -591,4 +592,6 @@ Code map:
     │   ├── models.ts
     │   ├── qrcode.ts # QR code fabriqué localement (SVG, sans réseau) pour l'appairage du téléphone
     │   ├── recents.ts
+    │   ├── activiteDossiers.ts # indic-travail — rond « au travail » d'un dossier / d'une conversation : tours, sous-agents (racine), guets, sans fin, agents CLI (pur, tests/activiteDossiers.test.cjs)
+    │   ├── useActivite.ts # indic-travail — collecte partagée par connexion (événements + sessions.list 30 s + activite.etat 5 s, fenêtre visible), useComptesDossiers
     │   └── tools.ts

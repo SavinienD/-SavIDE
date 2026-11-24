@@ -1,6 +1,8 @@
 // Ctrl+K « Aller à » : dossiers récents, conversations de tous les dossiers,
 // sous-agents, onglets ouverts, terminaux, sections des Réglages ; et, dès 2 lettres, les
 // conversations dont le TEXTE contient les mots tapés (extrait autour du mot).
+import { useActivite } from "../../lib/useActivite"; // indic-travail
+import { compteDossier, texteEnCours } from "../../lib/activiteDossiers";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { fileIcon } from "../../lib/fileIcon";
 import { basculerEpingle, dossiersNumerotes } from "../../lib/recents";
@@ -56,6 +58,7 @@ export function PaletteAller({ contexte, onFermer }: { contexte: ContexteAller; 
   const [contenu, setContenu] = useState<{ requete: string; r: RechercheConversations } | null>(null);
   const [enCours, setEnCours] = useState(false);
   const [erreurContenu, setErreurContenu] = useState<string | null>(null);
+  const activitePalette = useActivite(); // indic-travail
   const contexteRef = useRef(contexte);
   contexteRef.current = contexte;
 
@@ -150,7 +153,10 @@ export function PaletteAller({ contexte, onFermer }: { contexte: ContexteAller; 
       const ici = Boolean(c.dossier && samePath(r.path, c.dossier));
       const nom = r.name || folderName(r.path);
       const touche = i < 9 ? `Ctrl+${i + 1}` : null;
-      const etat = ici ? "ouvert" : r.absent ? "introuvable" : r.epingle ? "épinglé" : relativeTime(r.lastOpenedMs);
+      const etatBase = ici ? "ouvert" : r.absent ? "introuvable" : r.epingle ? "épinglé" : relativeTime(r.lastOpenedMs);
+      // indic-travail — « en cours : 1 conversation, 2 agents » quand quelque chose y travaille.
+      const travail = texteEnCours(compteDossier(activitePalette, r.path));
+      const etat = travail ? `${travail.charAt(0).toLowerCase()}${travail.slice(1)}` : etatBase;
       ajouter(
         { genre: "dossier", id: r.path, titre: nom, detail: displayPath(r.path), icone: r.epingle ? "solar:pin-linear" : "solar:folder-linear", indication: touche ? `${etat} · ${touche}` : etat, ordre: i },
         () => (ici ? undefined : c.ouvrirDossier?.(r.path)),
@@ -210,7 +216,7 @@ export function PaletteAller({ contexte, onFermer }: { contexte: ContexteAller; 
     }
     for (const a of c.actions ?? []) ajouter(a.source, a.faire);
     return { sources, effets };
-  }, [contexte, liste, sousAgents]);
+  }, [contexte, liste, sousAgents, activitePalette]);
 
   const cherche = useDeferredValue(requete);
   const elements = useMemo<ElementPalette[]>(() => {

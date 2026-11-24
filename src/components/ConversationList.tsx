@@ -20,6 +20,8 @@ type Props = {
   onDeleteArchived?: (id: string) => void;
   /** 0.1.71 — ouvre une session d'arrière-plan (journal, comme la vue Agents). */
   onOpenBackground?: (id: string, title: string) => void;
+  /** indic-travail — infobulle du rond (« En cours : la réponse, 2 agents »). */
+  libelleTravail?: (id: string) => string;
 };
 
 // Renders only the body of the conversations list. The parent owns the
@@ -37,6 +39,7 @@ export function ConversationList({
   onRestoreArchived,
   onDeleteArchived,
   onOpenBackground,
+  libelleTravail,
 }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [archivesOpen, setArchivesOpen] = useState(false);
@@ -75,7 +78,12 @@ export function ConversationList({
             >
               <span className="conv-row__icon">
                 {isStreaming ? (
-                  <span className="conv-row__spinner" aria-label="Réponse en cours" />
+                  <span
+                    className="conv-row__spinner"
+                    role="status"
+                    aria-label={libelleTravail?.(conv.id) || "Réponse en cours"}
+                    title={libelleTravail?.(conv.id) || undefined}
+                  />
                 ) : (
                   <Icon
                     icon={

@@ -175,6 +175,15 @@ impl Daemon {
             m if m.starts_with("fs.") || m.starts_with("git.") => {
                 crate::workspace_rpc::dispatch(self, m, &params)
             }
+            // indic-travail — guets, mode sans fin, relances /goal et agents CLI des
+            // dossiers (rond « au travail » des dossiers et des conversations).
+            "activite.etat" => {
+                let mut metas = self.list_metas();
+                if self.config.workspace_root.is_some() {
+                    metas.retain(|m| visible_session(self, &m.id).is_ok());
+                }
+                ok(crate::activite_rpc::etat(self.data_dir(), &metas, crate::util::now_ms()))
+            }
             m if m.starts_with("share.") => crate::share_rpc::dispatch(self, m, &params),
             // v2-l2.4 — skills/harness of the service workspace (common brain)
             m if m.starts_with("skills.") || m.starts_with("harness.") => {

@@ -25,7 +25,9 @@ test("branchements : Workspace filtre par toursDeLEspace, onglets reçoivent enC
   const w = fs.readFileSync(path.resolve(__dirname, "../src/components/Workspace.tsx"), "utf8");
   assert.match(w, /toursDeLEspace\(\s*activeTurns/);
   assert.doesNotMatch(w, /turn\.workspaceId === workspacePathRef\.current/);
-  assert.match(w, /enCours=\{streamingConversationIds\}/);
+  // indic-travail : les onglets reçoivent aussi les conversations dont seuls les agents travaillent.
+  assert.match(w, /enCours=\{idsAuTravail\}/);
+  assert.match(w, /idsOccupes\(activiteEspace, streamingConversationIds\)/);
   const o = fs.readFileSync(path.resolve(__dirname, "../src/components/onglets/OngletsChat.tsx"), "utf8");
   assert.match(o, /onglets-chat__spinner/);
 });

@@ -113,6 +113,8 @@ import { AxeLogo } from "../axe/Logo";
 import { UpdateBadge } from "./UpdateBadge";
 import { declarerActivite } from "../lib/activite";
 import { toursDeLEspace } from "../lib/toursActifs";
+import { useActivite } from "../lib/useActivite"; // indic-travail
+import { idsOccupes, texteConversation } from "../lib/activiteDossiers"; // indic-travail
 import { importerDossier } from "../lib/importDossier"; // import
 import { invoke } from "@tauri-apps/api/core";
 import { SkillsBadge } from "../axe/E4Vues"; // e4
@@ -389,6 +391,14 @@ export function Workspace({
   const activeConnection = useActiveConnection(); // remote
   // v2-l2.3 — espace de travail CLOUD : fichiers sur la VM, terminal distant, indicateur de synchro.
   const cloudConnection = cloudConnectionFromPath(workspacePath);
+  // indic-travail — conversations dont seuls les agents travaillent (sous-agents, guets, mode
+  // sans fin…) : le rond de la liste, des onglets et de la barre latérale libre les montre aussi.
+  // Affichage seulement : la logique du tour (arrêt, suppression…) garde streamingConversationIds.
+  const activiteEspace = useActivite(cloudConnection ?? activeConnection);
+  const idsAuTravail = useMemo(
+    () => idsOccupes(activiteEspace, streamingConversationIds),
+    [activiteEspace, streamingConversationIds],
+  );
   // e15 — la session cloud, vue depuis n'importe quelle interface : c'est
   // elle qui donne le terminal a onglets (Bash du service, terminal local, agent
   // epingle), meme quand on travaille sur un dossier local.
@@ -3197,6 +3207,8 @@ export function Workspace({
         conversations={conversations}
         activeConversation={activeConv}
         streamingIds={streamingConversationIds}
+        travailIds={idsAuTravail}
+        libelleTravail={(id) => texteConversation(activiteEspace, id, streamingConversationIds.has(id))}
         onSelect={(id) => void selectConversation(id)}
         onCreate={confirmCreate}
         creating={creating}
@@ -3416,7 +3428,8 @@ export function Workspace({
         <ConversationList
           conversations={conversations}
           activeId={activeConv.id}
-          streamingIds={streamingConversationIds}
+          streamingIds={idsAuTravail}
+          libelleTravail={(id) => texteConversation(activiteEspace, id, streamingConversationIds.has(id))}
           onSelect={(id) => {
             // bg-e — une conversation choisie dans la liste remplace la vue d'un agent.
             setJournalSession(null);
@@ -4282,7 +4295,7 @@ export function Workspace({
                     <OngletsChat
                       onglets={onglets}
                       actif={visible ?? ""}
-                      enCours={streamingConversationIds}
+                      enCours={idsAuTravail}
                       detache={chatDetache}
                       onActiver={(id) => {
                         setJournalSession(null); // sub-m

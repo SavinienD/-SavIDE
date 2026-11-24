@@ -34,6 +34,7 @@ pub mod automatisations; // automatisations
 pub mod approbation_rpc;
 mod term_rpc; // v2-l3
  // v2-l2 confined remote filesystem/Git
+pub mod activite_rpc; // indic-travail
 
 pub use client::{ensure_daemon, DaemonClient};
 pub use daemon::{Daemon, DaemonConfig};

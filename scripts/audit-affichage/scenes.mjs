@@ -73,6 +73,15 @@ const RECENTS_ACTIVITE = () => [
   { path: "C:\\Users\\utilisateur\\Documents\\compta", name: "compta", lastOpenedMs: 1_793_870_000_000 },
 ];
 // ordre-dossiers — trois dossiers récents : l'espace du banc (1), cabinet-martin (2), atelier-durand (3).
+// indic-travail — seuls les agents travaillent : c-002 est au repos mais son sous-agent tourne ; dans
+// cabinet-martin (dossier 2, pas celui affiché), une conversation au repos et son sous-agent qui tourne.
+const SESSIONS_INDIC = () => {
+  const s = (id, name, status, parentId, ws = "\\\\?\\" + WS) => ({ id, name, status, parentId, workspaceId: ws, children: [], archived: false, scratch: false,
+    model: { provider: "anthropic", name: "claude-opus-5-5" }, createdAtMs: 1_792_483_646_503, updatedAtMs: 1_793_890_099_980, entryCount: 120 });
+  const cm = "C:\\Users\\utilisateur\\Documents\\Clients\\cabinet-martin";
+  return [s("c-001", "Conversation du banc", "idle"), s("c-002", "Autre conversation", "idle"), s("c-003", "Tri", "idle"),
+    s("sa-1", "t-lotA", "running", "c-002"), s("cm-1", "Cabinet", "idle", undefined, cm), s("cm-sa", "t-cm", "running", "cm-1", cm)];
+};
 const RECENTS_TROIS = () => [
   { path: WS, name: "savide", lastOpenedMs: 1_790_000_000_000 },
   { path: "C:\\Users\\utilisateur\\Documents\\Clients\\cabinet-martin", name: "cabinet-martin", lastOpenedMs: 1_789_990_000_000 },
@@ -685,6 +694,14 @@ export const SCENES = [
     temoins: ["sel:.welcome__recent[data-numero='1'][title^='Ouvrir atelier-durand']", "sel:.welcome__recent[data-numero='2'][title^='Ouvrir savide']"] },
   // barre-dossiers (06/11) — boutons 1 2 3… juste avant l'indicateur de quota ; clic = bascule, l'ordre
   // ne bouge pas, le dossier ouvert est marqué ; nom au survol ; 9 au plus (moins si la barre est étroite).
+  // indic-travail — le chiffre du dossier devient un rond quand ses agents travaillent (dossier affiché ET
+  // autre dossier) ; la conversation dont seul le sous-agent travaille a le rond dans la liste et l'onglet.
+  { id: "indic-travail", sim: { ouvrirChemin: true, sessionsDemon: SESSIONS_INDIC() }, stockage: () => ({ ...colonnes([ids(3)]), "axecode.recentWorkspaces": RECENTS_TROIS() }),
+    temoins: ["sel:.conv-row[data-conversation-id='c-002'][data-streaming='true'] .conv-row__spinner",
+      "sel:.conv-row[data-conversation-id='c-003'][data-streaming='false']",
+      "si>860:sel:.barre-dossiers__btn[data-numero='1'][data-travail='true'] .barre-dossiers__travail",
+      "si>920:sel:.barre-dossiers__btn[data-numero='2'][data-travail='true'] .barre-dossiers__travail",
+      "si>920:sel:.barre-dossiers__btn[data-numero='3']:not([data-travail])"] },
   { id: "ide-barre-dossiers", sim: { ouvrirChemin: true }, stockage: () => ({ ...colonnes([ids(3)]), "axecode.recentWorkspaces": RECENTS_TROIS() }),
     temoins: ["si>1100:compte:.barre-dossiers__btn=3", "si>860:sel:.barre-dossiers__btn[data-numero='1'][aria-current='true']",
       "si>920:sel:.barre-dossiers__btn[data-numero='2'][title='cabinet-martin · Ctrl+2']",

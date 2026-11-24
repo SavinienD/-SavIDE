@@ -22,6 +22,8 @@ import {
 } from "./freechatApi";
 import "./freechat.css";
 import { formaterTexte } from "../../lib/plateforme";
+import { useActivite } from "../../lib/useActivite"; // indic-travail
+import { compteDossier, conversationOccupee, occupe, texteEnCours } from "../../lib/activiteDossiers";
 import { infoBulle } from "../../axe/raccourcis";
 
 type Props = {
@@ -30,6 +32,9 @@ type Props = {
   conversations: ConversationSummary[];
   activeConversation: SavedConversation;
   streamingIds: ReadonlySet<string>;
+  /** indic-travail — conversations dont le tour OU un agent travaille (rond de la liste). */
+  travailIds?: ReadonlySet<string>;
+  libelleTravail?: (id: string) => string;
   onSelect: (id: string) => void;
   // e13 — la creation demande le nom (recherche dans les archives).
   onCreate: (title: string) => void;
@@ -78,6 +83,7 @@ type ProjectGroup = { path: string; rows: FreechatRow[] };
 export function FreechatView(props: Props) {
   const { scratchRoot, conversations, activeConversation, streamingIds } = props;
   const [query, setQuery] = useState("");
+  const activite = useActivite(); // indic-travail : rond des dossiers et conversations de projet
   const [projectRows, setProjectRows] = useState<FreechatRow[]>([]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
@@ -262,7 +268,8 @@ export function FreechatView(props: Props) {
               <ConversationList
                 conversations={freeList}
                 activeId={activeConversation.id}
-                streamingIds={streamingIds}
+                streamingIds={props.travailIds ?? streamingIds}
+                libelleTravail={props.libelleTravail}
                 onSelect={props.onSelect}
                 onRename={props.onRename}
                 onDelete={props.onDelete}
@@ -271,15 +278,22 @@ export function FreechatView(props: Props) {
             {groups.map((group) => {
               const open = expanded.has(group.path) || !!needle;
               const rows = open ? group.rows : group.rows.slice(0, GROUP_PREVIEW);
+              const compte = compteDossier(activite, group.path);
+              const travail = occupe(compte);
               return (
                 <div key={group.path} className="axe-freechat__group">
                   <button
                     type="button"
                     className="axe-freechat__group-head axe-freechat__group-head--project"
-                    title={`Ouvrir ${displayPath(group.path)}`}
+                    title={`Ouvrir ${displayPath(group.path)}${travail ? `\n${texteEnCours(compte)}` : ""}`}
+                    data-travail={travail ? "true" : undefined}
                     onClick={() => props.onOpenFolder(group.path)}
                   >
-                    <Icon icon="solar:folder-linear" width={13} height={13} />
+                    {travail ? (
+                      <span className="onglets-chat__spinner" role="status" aria-label={texteEnCours(compte)} />
+                    ) : (
+                      <Icon icon="solar:folder-linear" width={13} height={13} />
+                    )}
                     <span>{folderName(group.path)}</span>
                   </button>
                   {rows.map((row) => (
@@ -288,8 +302,12 @@ export function FreechatView(props: Props) {
                       type="button"
                       className="axe-freechat__row"
                       title="Ouvrir dans le dossier"
+                      data-travail={conversationOccupee(activite, row.id) ? "true" : undefined}
                       onClick={() => props.onOpenFolder(row.workspaceId, row.id)}
                     >
+                      {conversationOccupee(activite, row.id) && (
+                        <span className="onglets-chat__spinner" role="status" aria-label="En cours" style={{ marginRight: 6, display: "inline-block" }} />
+                      )}
                       {conversationTitle(row.title)}
                     </button>
                   ))}
