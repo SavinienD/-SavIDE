@@ -9317,6 +9317,17 @@ textarea {
   color: var(--text-3);
   font-size: var(--fs-xs);
 }
+/* « Actualiser la liste » sous la liste des modèles. */
+.composer__popover-actualiser {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  border-top: 1px solid var(--line);
+  color: var(--text-2);
+}
+.composer__popover-actualiser:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
 .axe-model-group[data-compte="true"] {
   display: flex;
   flex-direction: column;

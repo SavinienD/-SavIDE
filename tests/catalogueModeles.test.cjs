@@ -63,3 +63,50 @@ test("noms tirés de l'identifiant", () => {
   assert.equal(C.modeleDeChat("openai", "o5-mini"), true);
   assert.equal(C.modeleDeChat("openai", "whisper-2"), false);
 });
+
+// Liste calculée par le moteur (compte + models.dev) : elle remplace le repli.
+const cat = (id, extra = {}) => ({ id, label: id, reflexion: ["low", "medium", "high"], reflexionDefaut: "medium", masque: false, defaut: false, ...extra });
+
+test("liste du compte : remplace le repli, défaut en tête, anciens masqués hors du choix", () => {
+  const out = C.completerCatalogue(base, {
+    modeles: {
+      openai: [
+        cat("gpt-6.2-sol", { label: "GPT-6.2 Sol", defaut: true }),
+        cat("gpt-6-luna", { label: "GPT-6 Luna", reflexion: ["off", "low", "max", "ultra"], reflexionDefaut: "max" }),
+        cat("gpt-5.5", { masque: true }),
+      ],
+    },
+  });
+  assert.deepEqual(out.map((m) => m.value), [
+    "anthropic:claude-opus-5-5", "anthropic:claude-haiku-5-5",
+    "openai:gpt-6.2-sol", "openai:gpt-6-luna", "openai:gpt-5.5", "google:gemini-3.8-flash",
+  ]);
+  assert.ok(!out.some((m) => m.value === "openai:gpt-6-sol"), "repli remplacé : seul le compte compte");
+  assert.equal(out[2].supportsFast, true);
+  assert.deepEqual(out[3].thinking, ["off", "low", "max"], "niveaux inconnus écartés");
+  assert.equal(out[3].defaultThinking, "max");
+  assert.equal(out[4].masque, true);
+  // Le choix ne montre pas les anciens… sauf celui de la conversation ouverte.
+  assert.ok(!C.modelesProposes(out).some((m) => m.value === "openai:gpt-5.5"));
+  assert.ok(C.modelesProposes(out, "openai:gpt-5.5").some((m) => m.value === "openai:gpt-5.5"));
+});
+
+test("compte gratuit : un modèle absent de la liste du compte n'est pas proposé", () => {
+  const out = C.completerCatalogue(base, { modeles: { openai: [cat("gpt-6.2-sol", { defaut: true })] } });
+  assert.deepEqual(out.filter((m) => m.provider === "openai").map((m) => m.value), ["openai:gpt-6.2-sol"]);
+});
+
+test("conversation sur un modèle retiré : remplaçant de la même famille, sinon défaut du fournisseur", () => {
+  const out = C.completerCatalogue(base, {
+    modeles: { anthropic: [cat("claude-fable-5-2", { defaut: true }), cat("claude-opus-5-5"), cat("claude-opus-4-8", { masque: true })] },
+  });
+  assert.equal(C.modeleDeRemplacement("anthropic:claude-opus-4-8", out).value, "anthropic:claude-opus-4-8", "masqué mais connu : gardé");
+  assert.equal(C.modeleDeRemplacement("anthropic:claude-opus-4-1", out).value, "anthropic:claude-opus-5-5");
+  assert.equal(C.modeleDeRemplacement("anthropic:claude-instant-1", out).value, "anthropic:claude-fable-5-2");
+  assert.equal(C.modeleDeRemplacement("inconnu:x", out).value, out[0].value);
+});
+
+test("panne réseau ou moteur ancien : sans liste calculée, le repli (et l'ancien complément)", () => {
+  assert.deepEqual(C.completerCatalogue(base, { modeles: {} }), base);
+  assert.deepEqual(C.completerCatalogue(base, { modeles: { openai: [] } }), base);
+});

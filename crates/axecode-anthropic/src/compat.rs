@@ -112,14 +112,9 @@ pub async fn fetch_oauth_usage() -> Result<Option<serde_json::Value>> {
         .map_err(|err| AppError::Decode(format!("invalid usage body: {err}")))
 }
 
-/// a model announced by the provider (`GET /v1/models`).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ListedModel {
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-}
+/// A model announced by the provider (`GET /v1/models`), with the window, output and date the
+/// endpoint gives.
+pub use axecode_core::ListedModel;
 
 /// `{ data: [{ id, display_name }] }` (Anthropic, OpenAI API) or
 /// `{ models: [{ slug | id, display_name }] }` (ChatGPT): ids in the server order, once.
@@ -142,7 +137,14 @@ pub fn parse_listed_models(body: &serde_json::Value) -> Vec<ListedModel> {
                     .map(str::to_string)
             };
             let id = text("id").or_else(|| text("slug"))?;
-            seen.insert(id.clone()).then(|| ListedModel { label: text("display_name"), id })
+            let number = |key: &str| item.get(key).and_then(serde_json::Value::as_u64).and_then(|n| u32::try_from(n).ok());
+            seen.insert(id.clone()).then(|| ListedModel {
+                label: text("display_name"),
+                context_window: number("max_input_tokens"),
+                max_output: number("max_tokens"),
+                created: item.get("created_at").and_then(axecode_core::listed_date),
+                ..ListedModel::new(id)
+            })
         })
         .collect()
 }
@@ -198,12 +200,22 @@ mod listed_tests {
         assert_eq!(
             parse_listed_models(&anthropic),
             vec![
-                ListedModel { id: "claude-opus-6".into(), label: Some("Claude Opus 6".into()) },
-                ListedModel { id: "claude-opus-5-5".into(), label: None },
+                ListedModel { label: Some("Claude Opus 6".into()), ..ListedModel::new("claude-opus-6") },
+                ListedModel::new("claude-opus-5-5"),
             ]
         );
         let chatgpt = json!({"models": [{"slug": "gpt-6-nova", "display_name": "GPT-6 Nova"}]});
         assert_eq!(parse_listed_models(&chatgpt)[0].id, "gpt-6-nova");
         assert!(parse_listed_models(&json!({"error": "x"})).is_empty());
+    }
+
+    #[test]
+    fn anthropic_window_output_and_date_are_kept() {
+        let body = json!({"data": [{"id": "claude-fable-5-2", "display_name": "Claude Fable 5.2",
+            "created_at": "2026-11-09T00:00:00Z", "max_input_tokens": 1_000_000, "max_tokens": 128_000}]});
+        let m = &parse_listed_models(&body)[0];
+        assert_eq!(m.context_window, Some(1_000_000));
+        assert_eq!(m.max_output, Some(128_000));
+        assert_eq!(m.created.as_deref(), Some("2026-11-09"));
     }
 }

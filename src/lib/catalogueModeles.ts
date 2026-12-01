@@ -5,11 +5,25 @@
 // (claude-opus-5-5-20261001, gpt-6-sol-2026-10-01) n'est pas ajoutée. Partie pure testée par
 // tests/catalogueModeles.test.cjs.
 import type { ModelEntry } from "./models";
+import type { ThinkingLevel } from "../types";
 
 export type ModeleDecouvert = { id: string; label?: string | null };
+/** Liste finale d'un fournisseur calculée par le moteur (src-tauri/src/catalogue.rs) :
+ *  modèles du compte, détails models.dev, anciens masqués, défaut en tête. */
+export type ModeleCatalogue = {
+  id: string;
+  label: string;
+  reflexion: readonly string[];
+  reflexionDefaut: string;
+  fenetre?: number | null;
+  date?: string | null;
+  masque: boolean;
+  defaut: boolean;
+};
 export type CatalogueDecouvert = {
   fetchedAtMs?: number | null;
   fournisseurs?: Record<string, readonly ModeleDecouvert[]>;
+  modeles?: Record<string, readonly ModeleCatalogue[]>;
 };
 
 /** Fournisseurs intégrés dont le catalogue est complété. */
@@ -50,10 +64,88 @@ export function libelleModele(provider: string, id: string, label?: string | nul
   return id;
 }
 
-/** MODELS + modèles découverts (après ceux du même fournisseur), sans doublon. */
+const NIVEAUX: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+function entreeCatalogue(provider: string, m: ModeleCatalogue, modele: ModelEntry | undefined): ModelEntry {
+  const thinking = NIVEAUX.filter((n) => m.reflexion.includes(n));
+  const niveaux: readonly ThinkingLevel[] = thinking.length ? thinking : ["off"];
+  const defaut = niveaux.find((n) => n === m.reflexionDefaut) ?? niveaux[0];
+  return {
+    value: `${provider}:${m.id}`,
+    provider,
+    label: m.label || m.id,
+    thinking: niveaux,
+    defaultThinking: defaut,
+    ...(provider === "openai" || modele?.supportsFast ? { supportsFast: true } : {}),
+    ...(m.masque ? { masque: true } : {}),
+  };
+}
+
+/** Liste du choix du modèle : pour chaque fournisseur dont le moteur a lu la
+ *  liste du compte (`catalogue.modeles`), cette liste REMPLACE le repli (MODELS) — défaut en tête,
+ *  anciens masqués à la fin ; sinon (jamais lue, moteur ancien) le repli complété comme avant. */
 export function completerCatalogue(base: readonly ModelEntry[], catalogue: CatalogueDecouvert | null | undefined): ModelEntry[] {
+  const calcules = catalogue?.modeles ?? {};
+  const remplaces = new Set(Object.keys(calcules).filter((p) => (calcules[p] ?? []).length > 0));
+  let sortie: ModelEntry[] = [];
+  for (const m of base) {
+    if (!remplaces.has(m.provider)) {
+      sortie.push(m);
+      continue;
+    }
+    if (sortie.some((e) => e.provider === m.provider)) continue;
+    const modele = base.find((e) => e.provider === m.provider);
+    sortie.push(...(calcules[m.provider] ?? []).map((c) => entreeCatalogue(m.provider, c, modele)));
+  }
+  // Fournisseur annoncé par le moteur mais absent du repli (nouveau fournisseur intégré).
+  for (const p of remplaces) {
+    if (!base.some((m) => m.provider === p)) sortie.push(...(calcules[p] ?? []).map((c) => entreeCatalogue(p, c, undefined)));
+  }
+  if (!remplaces.size) sortie = [...base];
+  return completerAncien(sortie, catalogue, remplaces);
+}
+
+/** Modèles proposés dans la liste : sans les anciens (sauf celui de la conversation). */
+export function modelesProposes(entrees: readonly ModelEntry[], choisi?: string | null): ModelEntry[] {
+  return entrees.filter((m) => !m.masque || m.value === choisi);
+}
+
+function famille(id: string): string {
+  return id
+    .replace(/-(\d{8}|\d{4}-\d{2}-\d{2})$/, "")
+    .split("-")
+    .filter((s) => !/\d/.test(s))
+    .join("-");
+}
+
+/** Modèle d'une conversation absent de la liste (retiré, compte changé) : le
+ *  premier proposé de la même famille (`claude-opus-4-1` → Opus actuel), sinon le premier du même
+ *  fournisseur (son défaut), sinon le premier de la liste. */
+export function modeleDeRemplacement(value: string, entrees: readonly ModelEntry[]): ModelEntry | undefined {
+  const exact = entrees.find((m) => m.value === value);
+  if (exact) return exact;
+  const sep = value.indexOf(":");
+  const provider = sep < 0 ? "" : value.slice(0, sep);
+  const nom = sep < 0 ? value : value.slice(sep + 1);
+  const proposes = entrees.filter((m) => !m.masque);
+  const memeFournisseur = proposes.filter((m) => m.provider === provider);
+  const fam = famille(nom);
+  return (
+    (fam ? memeFournisseur.find((m) => famille(m.value.slice(provider.length + 1)) === fam) : undefined) ??
+    memeFournisseur[0] ??
+    proposes[0] ??
+    entrees[0]
+  );
+}
+
+function completerAncien(
+  base: readonly ModelEntry[],
+  catalogue: CatalogueDecouvert | null | undefined,
+  remplaces: ReadonlySet<string>,
+): ModelEntry[] {
   const sortie = [...base];
   for (const provider of FOURNISSEURS_CATALOGUE) {
+    if (remplaces.has(provider)) continue;
     const trouves = catalogue?.fournisseurs?.[provider] ?? [];
     const connus = base.filter((m) => m.provider === provider);
     const modele = connus[0];

@@ -379,8 +379,15 @@ fn effort_to_reasoning(model_id: &str, effort: Option<Effort>) -> Option<wire::R
     })
 }
 
+// `max` exists from GPT-5.6 on, numbered versions included (gpt-6.2-astra:
+// before, only « gpt-6- » passed and gpt-6.2-* were sent `xhigh`).
 fn supports_max_reasoning_effort(model_id: &str) -> bool {
-    model_id == "gpt-6" || model_id.starts_with("gpt-6-")
+    let Some(rest) = model_id.strip_prefix("gpt-") else { return false };
+    let version: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    let major = parts.next().unwrap_or(0);
+    let minor = parts.next().unwrap_or(0);
+    major > 5 || (major == 5 && minor >= 6)
 }
 
 fn service_tier_param(service_tier: Option<ServiceTier>) -> Option<&'static str> {
@@ -761,7 +768,7 @@ mod tests {
             (Effort::Max, "max"),
         ];
 
-        for model_id in ["gpt-6-astra", "gpt-6-sol", "gpt-6-luna"] {
+        for model_id in ["gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-5.6-sol"] {
             for (effort, expected) in efforts {
                 let request = ProviderRequest::new(
                     ModelRef::new("openai", model_id).with_effort(effort),

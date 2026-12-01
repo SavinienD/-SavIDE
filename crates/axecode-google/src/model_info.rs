@@ -1,55 +1,40 @@
 use axecode_core::{Effort, EffortMode, ModelCapabilities, ModelRef};
 
-pub const MODEL_ID: &str = "gemini-3.8-flash";
+// Antigravity (Google AI subscription). The picker lists the models that
+// `v1internal:fetchAvailableModels` announces for the account (src-tauri/src/catalogue.rs) and
+// sends their ids as they are (`gemini-4-hydrogen-sonar`, `gemini-3.8-flash-tiered`…). Checked
+// against the API on 2026-12-01: the ids of 0.1.90 had all gone (`gemini-3.8-flash-low`,
+// `claude-*-thinking`, `gpt-oss-120b-medium` : 404 ; `gemini-3-flash-agent` : « no longer
+// available »). They stay readable as aliases so an old conversation still opens.
+pub const MODEL_ID: &str = "gemini-4-hydrogen-sonar";
 pub const GEMINI_WINDOW: u32 = 1_048_576;
 pub const GEMINI_MAX_OUTPUT: u32 = 65_535;
 
 struct GoogleModelInfo {
     id: &'static str,
-    context_window: u32,
-    preferred_window: u32,
     max_output_tokens: u32,
-    supports_images: bool,
+    /// Accepts `thinkingLevel: minimal` (refused by Gemini 4 and 3.8 Flash: 400).
+    minimal: bool,
 }
 
 const MODELS: &[GoogleModelInfo] = &[
-    GoogleModelInfo {
-        id: "gemini-3.8-flash",
-        context_window: GEMINI_WINDOW,
-        preferred_window: 950_000,
-        max_output_tokens: GEMINI_MAX_OUTPUT,
-        supports_images: true,
-    },
-    // providers — other models served by the Antigravity subscription
-    // (ids checked against `v1internal:fetchAvailableModels`).
-    GoogleModelInfo {
-        id: "gemini-3-flash-agent",
-        context_window: GEMINI_WINDOW,
-        preferred_window: 950_000,
-        max_output_tokens: GEMINI_MAX_OUTPUT,
-        supports_images: true,
-    },
-    GoogleModelInfo {
-        id: "claude-opus-4-6-thinking",
-        context_window: 200_000,
-        preferred_window: 180_000,
-        max_output_tokens: 64_000,
-        supports_images: true,
-    },
-    GoogleModelInfo {
-        id: "claude-sonnet-4-6",
-        context_window: 200_000,
-        preferred_window: 180_000,
-        max_output_tokens: 64_000,
-        supports_images: true,
-    },
-    GoogleModelInfo {
-        id: "gpt-oss-120b-medium",
-        context_window: 131_072,
-        preferred_window: 120_000,
-        max_output_tokens: 32_768,
-        supports_images: false,
-    },
+    GoogleModelInfo { id: "gemini-4-hydrogen-sonar", max_output_tokens: 65_536, minimal: false },
+    GoogleModelInfo { id: "gemini-3.8-flash-tiered", max_output_tokens: 65_536, minimal: false },
+    GoogleModelInfo { id: "gemini-3.5-flash-lite", max_output_tokens: GEMINI_MAX_OUTPUT, minimal: true },
+    GoogleModelInfo { id: "gemini-3-flash", max_output_tokens: 65_536, minimal: true },
+];
+
+/// Ids of earlier versions → model sent today.
+const ALIASES: &[(&str, &str)] = &[
+    ("gemini-3.8-flash", "gemini-3.8-flash-tiered"),
+    ("gemini-3.8-flash-preview", "gemini-3.8-flash-tiered"),
+    ("gemini-3.8-flash-low", "gemini-3.8-flash-tiered"),
+    ("gemini-3.8-flash-medium", "gemini-3.8-flash-tiered"),
+    ("gemini-3.8-flash-high", "gemini-3.8-flash-tiered"),
+    ("gemini-3-flash-agent", "gemini-3.8-flash-tiered"),
+    ("claude-opus-4-6-thinking", MODEL_ID),
+    ("claude-sonnet-4-6", MODEL_ID),
+    ("gpt-oss-120b-medium", MODEL_ID),
 ];
 
 /// Non-Gemini models routed through Antigravity: no Gemini thinkingLevel.
@@ -58,23 +43,29 @@ fn is_foreign_model(model_id: &str) -> bool {
     lower.starts_with("claude-") || lower.starts_with("gpt-")
 }
 
-fn model_info(model_id: &str) -> &'static GoogleModelInfo {
-    MODELS
-        .iter()
-        .find(|info| info.id == model_id)
-        .unwrap_or(&MODELS[0])
+fn model_info(model_id: &str) -> Option<&'static GoogleModelInfo> {
+    MODELS.iter().find(|info| info.id == model_id)
 }
 
-fn is_known_model(model_id: &str) -> bool {
-    MODELS.iter().any(|info| info.id == model_id)
-}
-
+/// Model sent to Antigravity: an alias of an earlier version is replaced, any other id
+/// (announced by the account's model list) is kept as it is.
 pub fn canonical_model(model: &ModelRef) -> ModelRef {
     let mut canonical = model.clone();
-    if !is_known_model(&canonical.name) {
+    let name = canonical.name.trim();
+    if name.is_empty() {
         canonical.name = MODEL_ID.into();
+    } else if let Some((_, to)) = ALIASES.iter().find(|(from, _)| *from == name) {
+        canonical.name = (*to).into();
     }
     canonical
+}
+
+fn accepts_minimal(model_id: &str) -> bool {
+    match model_info(model_id) {
+        Some(info) => info.minimal,
+        // Unknown: Gemini 4 and later refuse `minimal`; Flash-Lite accepts it.
+        None => model_id.contains("lite") && !model_id.starts_with("gemini-4"),
+    }
 }
 
 pub fn antigravity_model_and_thinking(
@@ -86,60 +77,82 @@ pub fn antigravity_model_and_thinking(
         return (base, None);
     }
     let requested = effort.or(model.effort).unwrap_or(Effort::High);
-    let is_pro = is_gemini_pro_model(&base);
     let thinking_level = match requested {
-        // Antigravity's pro models do not accept `minimal`; clamp them to low.
-        Effort::None => {
-            if is_pro {
-                "low"
-            } else {
-                "minimal"
-            }
-        }
-        Effort::Low => "low",
+        Effort::None if accepts_minimal(&base) => "minimal",
+        Effort::None | Effort::Low => "low",
         Effort::Medium => "medium",
+        // Antigravity refuses `xhigh` (400 « Thinking level is unsupported »).
         Effort::High | Effort::Xhigh | Effort::Max => "high",
     };
-
-    // Antigravity exposes the Flash tier under a fixed `-low` model ID
-    // (`gemini-3.5-flash-low` for 3.5, same scheme for 3.8). Le thinkingLevel
-    // reste libre, mais l'ID modèle est figé.
-    if base == "gemini-3.8-flash" {
-        return ("gemini-3.8-flash-low".into(), Some(thinking_level));
-    }
-    if is_pro {
-        (format!("{base}-{thinking_level}"), Some(thinking_level))
-    } else {
-        (base, Some(thinking_level))
-    }
+    (base, Some(thinking_level))
 }
 
 pub fn capabilities(model: &ModelRef) -> ModelCapabilities {
     let model = canonical_model(model);
-    let info = model_info(&model.name);
+    let max_output_tokens = model_info(&model.name).map_or(GEMINI_MAX_OUTPUT, |info| info.max_output_tokens);
     ModelCapabilities {
         model,
-        context_window: info.context_window,
-        preferred_window: info.preferred_window,
-        max_output_tokens: info.max_output_tokens,
+        context_window: GEMINI_WINDOW,
+        preferred_window: 950_000,
+        max_output_tokens,
         supports_thinking: true,
         visible_thinking: true,
         supports_tools: true,
-        supports_images: info.supports_images,
+        supports_images: true,
         effort_mode: EffortMode::Tier,
     }
 }
 
+/// Gemini 3 and later (ids `gemini-3…`, `gemini-4…`): a function call needs a thought signature
+/// and a function response may carry images. Checked 2026-12-01: without a signature, Gemini 4
+/// Hydrogen, 3.8 Flash and 3.5 Flash-Lite answer 400 « Function call is missing a thought_signature ».
 pub fn is_gemini3_model(model_id: &str) -> bool {
     let lower = model_id.to_ascii_lowercase();
-    // Antigravity exposes several aliases for Gemini 3.x family. They all
-    // share the same thought_signature / multimodal function response
-    // requirements, so treat them uniformly.
-    lower.contains("gemini-3")
-        || lower == "gemini-pro-agent"
-        || lower.starts_with("gemini-pro-agent")
+    if lower == "gemini-pro-agent" || lower.starts_with("gemini-pro-agent") {
+        return true;
+    }
+    lower
+        .strip_prefix("gemini-")
+        .and_then(|rest| rest.split(['.', '-']).next())
+        .and_then(|major| major.parse::<u32>().ok())
+        .is_some_and(|major| major >= 3)
 }
 
-fn is_gemini_pro_model(model_id: &str) -> bool {
-    model_id.to_ascii_lowercase().contains("-pro")
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wire(name: &str, effort: Effort) -> (String, Option<&'static str>) {
+        antigravity_model_and_thinking(&ModelRef::new("google", name), Some(effort))
+    }
+
+    #[test]
+    fn ids_are_sent_as_announced_and_old_ids_are_aliased() {
+        assert_eq!(wire("gemini-4-hydrogen-sonar", Effort::High), ("gemini-4-hydrogen-sonar".into(), Some("high")));
+        assert_eq!(wire("gemini-4-neon", Effort::Medium), ("gemini-4-neon".into(), Some("medium")));
+        // 0.1.90 sent gemini-3.8-flash-low: 404 on the daily endpoint, then 429 on prod.
+        assert_eq!(wire("gemini-3.8-flash", Effort::Low).0, "gemini-3.8-flash-tiered");
+        assert_eq!(wire("gemini-3-flash-agent", Effort::Low).0, "gemini-3.8-flash-tiered");
+        assert_eq!(wire("claude-opus-4-6-thinking", Effort::High), (MODEL_ID.into(), Some("high")));
+        assert_eq!(wire("", Effort::High).0, MODEL_ID);
+    }
+
+    #[test]
+    fn thinking_levels_accepted_by_antigravity() {
+        assert_eq!(wire("gemini-4-hydrogen-sonar", Effort::None).1, Some("low"));
+        assert_eq!(wire("gemini-3.8-flash-tiered", Effort::None).1, Some("low"));
+        assert_eq!(wire("gemini-3.5-flash-lite", Effort::None).1, Some("minimal"));
+        assert_eq!(wire("gemini-4-hydrogen-sonar", Effort::Xhigh).1, Some("high"));
+        assert_eq!(wire("gemini-4-hydrogen-sonar", Effort::Max).1, Some("high"));
+    }
+
+    #[test]
+    fn gemini_4_needs_thought_signatures_like_gemini_3() {
+        for id in ["gemini-4-hydrogen-sonar", "gemini-3.8-flash-tiered", "gemini-3-flash", "gemini-3.5-flash-lite", "gemini-10-x"] {
+            assert!(is_gemini3_model(id), "{id}");
+        }
+        for id in ["gemini-2.5-flash", "claude-opus-5-5", "gemini-flash-latest"] {
+            assert!(!is_gemini3_model(id), "{id}");
+        }
+    }
 }

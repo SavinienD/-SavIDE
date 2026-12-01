@@ -9,5 +9,5 @@ pub use auth::{
     load_default_auth_status, oauth_authorize_url, purge_legacy_oauth_if_needed, GoogleAuthStatus,
     GoogleUserData, PkceCodes,
 };
-pub use client::{GoogleConfig, GoogleProvider};
+pub use client::{parse_available_models, GoogleConfig, GoogleProvider};
 pub use model_info::MODEL_ID;

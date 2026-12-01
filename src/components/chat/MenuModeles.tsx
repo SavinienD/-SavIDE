@@ -11,6 +11,7 @@ import {
   SEUIL_RECHERCHE,
   type PlacementMenu,
 } from "../../lib/menuModeles";
+import { actualiserCatalogue } from "../../lib/useCatalogueModeles";
 
 type Props = {
   modeles: readonly ModelEntry[];
@@ -32,6 +33,13 @@ export function MenuModeles({ modeles, choisi, ancre, titreFournisseur, iconeFou
     [modeles, texte, rechercheVisible, titreFournisseur],
   );
   const groupes = useMemo(() => groupesModeles(visibles, titreFournisseur), [visibles, titreFournisseur]);
+  // « Actualiser » : relit la liste des modèles des comptes connectés.
+  const [actualisation, setActualisation] = useState(false);
+  const actualiser = () => {
+    if (actualisation) return;
+    setActualisation(true);
+    void actualiserCatalogue().finally(() => setActualisation(false));
+  };
 
   // Place mesurée à l'ouverture et quand la fenêtre change de taille.
   useLayoutEffect(() => {
@@ -144,6 +152,19 @@ export function MenuModeles({ modeles, choisi, ancre, titreFournisseur, iconeFou
         ))}
         {visibles.length === 0 && <div className="composer__popover-vide">Aucun modèle</div>}
       </div>
+      <button
+        type="button"
+        className="composer__popover-row composer__popover-actualiser"
+        data-action="actualiser-modeles"
+        disabled={actualisation}
+        title="Relire la liste des modèles de vos comptes"
+        onClick={actualiser}
+      >
+        <span className="composer__popover-label">
+          <Icon icon="solar:refresh-linear" width={13} height={13} />
+          <span>{actualisation ? "Actualisation…" : "Actualiser la liste"}</span>
+        </span>
+      </button>
     </div>
   );
 }

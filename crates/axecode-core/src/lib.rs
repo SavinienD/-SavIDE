@@ -3,6 +3,7 @@ pub mod declared_providers;
 pub mod env; // migration
 pub mod error;
 pub mod image_fit;
+pub mod listed_model;
 pub mod message;
 pub mod model;
 pub mod provider;
@@ -14,6 +15,7 @@ pub mod stream;
 pub mod tool;
 
 pub use error::{AppError, Result};
+pub use listed_model::{listed_date, ListedModel};
 pub use message::{ChatMessage, Part, Role, StopReason, ToolResultImage, Usage};
 pub use model::{Effort, EffortMode, ModelCapabilities, ModelRef};
 pub use provider::{Provider, ProviderRequest, ServiceTier, TokenEstimate};

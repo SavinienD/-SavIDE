@@ -43,7 +43,7 @@ const EXEMPLE_ID: Partial<Record<ProviderKind, string>> = {
   ollama: "qwen3:8b",
   lm_studio: "qwen/qwen3-8b",
   mistral: "mistral-large-latest",
-  deep_seek: "deepseek-chat",
+  deep_seek: "deepseek-v4-pro",
   groq: "llama-3.3-70b-versatile",
 };
 

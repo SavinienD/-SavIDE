@@ -30,6 +30,8 @@ export type ModelEntry = {
   icon?: string;
   /** e-mail du compte (plusieurs abonnements au même fournisseur). */
   accountLabel?: string;
+  /** Ancien modèle : hors du choix, gardé pour les conversations qui le portent. */
+  masque?: boolean;
 };
 
 export const PROVIDERS: {
@@ -79,163 +81,36 @@ export const THINKING_LEVELS: { value: ThinkingLevel; label: string }[] = [
   { value: "max", label: "Maximale" },
 ];
 
+// Petite liste de REPLI seulement : le choix du modèle affiche la liste que le
+// fournisseur annonce pour le compte connecté (commande `catalogue_modeles`, src-tauri/src/catalogue.rs,
+// qui remplace ces entrées fournisseur par fournisseur). Elle sert tant que l'API n'a jamais été lue.
+const TOUS: readonly ThinkingLevel[] = ["off", "low", "medium", "high", "xhigh", "max"];
+const SANS_ARRET: readonly ThinkingLevel[] = ["low", "medium", "high", "xhigh", "max"];
+
 export const MODELS: ModelEntry[] = [
-  {
-    value: "anthropic:claude-fable-5-2",
-    provider: "anthropic",
-    label: "Fable 5.2",
-    thinking: ["off", "low", "medium", "high", "xhigh", "max"],
-    defaultThinking: "medium",
-  },
-  {
-    value: "anthropic:claude-mythos-5-2",
-    provider: "anthropic",
-    label: "Mythos 5.2",
-    thinking: ["off", "low", "medium", "high", "xhigh", "max"],
-    defaultThinking: "medium",
-  },
-  {
-    value: "anthropic:claude-fable-5-1",
-    provider: "anthropic",
-    label: "Fable 5.1",
-    thinking: ["off", "low", "medium", "high", "xhigh", "max"],
-    defaultThinking: "medium",
-  },
-  {
-    value: "anthropic:claude-fable-5",
-    provider: "anthropic",
-    label: "Fable 5",
-    thinking: ["off", "low", "medium", "high", "xhigh", "max"],
-    defaultThinking: "medium",
-  },
-  {
-    value: "anthropic:claude-opus-5-5",
-    provider: "anthropic",
-    label: "Opus 5.5",
-    thinking: ["off", "low", "medium", "high", "xhigh", "max"],
-    defaultThinking: "medium",
-  },
-  {
-    value: "anthropic:claude-sonnet-5-5",
-    provider: "anthropic",
-    label: "Sonnet 5.5",
-    thinking: ["off", "low", "medium", "high", "xhigh", "max"],
-    defaultThinking: "medium",
-  },
-  {
-    value: "anthropic:claude-sonnet-5",
-    provider: "anthropic",
-    label: "Sonnet 5",
-    thinking: ["off", "low", "medium", "high", "xhigh", "max"],
-    defaultThinking: "medium",
-  },
-  {
-    value: "anthropic:claude-haiku-5-5",
-    provider: "anthropic",
-    label: "Haiku 5.5",
-    thinking: ["off", "low", "medium", "high", "xhigh", "max"],
-    defaultThinking: "medium",
-  },
-  {
-    value: "openai:gpt-6-astra",
-    provider: "openai",
-    label: "GPT-6 Astra",
-    thinking: ["off", "low", "medium", "high", "xhigh", "max"],
-    defaultThinking: "medium",
-    supportsFast: true,
-  },
-  {
-    value: "openai:gpt-6-sol",
-    provider: "openai",
-    label: "GPT-6 Sol",
-    thinking: ["off", "low", "medium", "high", "xhigh", "max"],
-    defaultThinking: "medium",
-    supportsFast: true,
-  },
-  {
-    value: "openai:gpt-6-luna",
-    provider: "openai",
-    label: "GPT-6 Luna",
-    thinking: ["off", "low", "medium", "high", "xhigh", "max"],
-    defaultThinking: "medium",
-    supportsFast: true,
-  },
-  {
-    value: "google:gemini-3.8-flash",
-    provider: "google",
-    label: "Gemini 3.8 Flash",
-    thinking: ["minimal", "low", "medium", "high"],
-    defaultThinking: "high",
-  },
-  // providers — other models included in the Google (Antigravity) subscription,
-  // each verified to answer (2026-10-15). Gemini 3.6 Flash / 3.1 Pro are listed for
-  // the account but refused to third-party clients (404), so they are not offered.
-  {
-    value: "google:gemini-3-flash-agent",
-    provider: "google",
-    label: "Gemini 3.5 Flash",
-    thinking: ["high"],
-    defaultThinking: "high",
-  },
-  {
-    value: "google:claude-opus-4-6-thinking",
-    provider: "google",
-    label: "Claude Opus 4.6 (via Google)",
-    thinking: ["high"],
-    defaultThinking: "high",
-  },
-  {
-    value: "google:claude-sonnet-4-6",
-    provider: "google",
-    label: "Claude Sonnet 4.6 (via Google)",
-    thinking: ["high"],
-    defaultThinking: "high",
-  },
-  {
-    value: "google:gpt-oss-120b-medium",
-    provider: "google",
-    label: "GPT-OSS 120B (via Google)",
-    thinking: ["medium"],
-    defaultThinking: "medium",
-  },
+  { value: "anthropic:claude-fable-5-2", provider: "anthropic", label: "Fable 5.2", thinking: SANS_ARRET, defaultThinking: "high" },
+  { value: "anthropic:claude-opus-5-5", provider: "anthropic", label: "Opus 5.5", thinking: SANS_ARRET, defaultThinking: "medium" },
+  { value: "anthropic:claude-sonnet-5-5", provider: "anthropic", label: "Sonnet 5.5", thinking: SANS_ARRET, defaultThinking: "high" },
+  { value: "anthropic:claude-haiku-5-5", provider: "anthropic", label: "Haiku 5.5", thinking: TOUS, defaultThinking: "medium" },
+  { value: "openai:gpt-6.2-sol", provider: "openai", label: "GPT-6.2 Sol", thinking: SANS_ARRET, defaultThinking: "medium", supportsFast: true },
+  { value: "openai:gpt-6.2-astra", provider: "openai", label: "GPT-6.2 Astra", thinking: SANS_ARRET, defaultThinking: "medium", supportsFast: true },
+  { value: "openai:gpt-6.1-terra", provider: "openai", label: "GPT-6.1 Terra", thinking: SANS_ARRET, defaultThinking: "medium", supportsFast: true },
+  { value: "openai:gpt-6-luna", provider: "openai", label: "GPT-6 Luna", thinking: SANS_ARRET, defaultThinking: "medium", supportsFast: true },
+  // Google (abonnement Antigravity) : identifiants tels que l'API du compte les
+  // annonce (vérifié le 01/12/2026) ; Antigravity refuse xhigh, et minimal sauf sur Flash-Lite.
+  { value: "google:gemini-4-hydrogen-sonar", provider: "google", label: "Gemini 4 Hydrogen", thinking: ["low", "medium", "high"], defaultThinking: "high" },
+  { value: "google:gemini-3.8-flash-tiered", provider: "google", label: "Gemini 3.8 Flash", thinking: ["low", "medium", "high"], defaultThinking: "high" },
+  { value: "google:gemini-3.5-flash-lite", provider: "google", label: "Gemini 3.5 Flash-Lite", thinking: ["minimal", "low", "medium", "high"], defaultThinking: "medium" },
   // gemini-web — models of the Google AI subscription through
   // gemini.google.com (ids = app categories, resolved per account at runtime).
   // Thinking: low = standard, high = extended thinking.
-  {
-    value: "gemini-web:gemini-argon",
-    provider: "gemini-web",
-    label: "Gemini 4 Argon (app web)",
-    thinking: ["low", "high"],
-    defaultThinking: "high",
-  },
-  {
-    value: "gemini-web:gemini-pro",
-    provider: "gemini-web",
-    label: "Gemini 3.1 Pro (app web)",
-    thinking: ["low", "high"],
-    defaultThinking: "high",
-  },
-  {
-    value: "gemini-web:gemini-flash",
-    provider: "gemini-web",
-    label: "Gemini 3.8 Flash (app web)",
-    thinking: ["low", "high"],
-    defaultThinking: "low",
-  },
-  {
-    value: "kimi:kimi-k2.7-code",
-    provider: "kimi",
-    label: "Kimi K2.7 Code",
-    thinking: ["high"],
-    defaultThinking: "high",
-  },
-  {
-    value: "kimi:kimi-for-coding",
-    provider: "kimi",
-    label: "Kimi K2.6",
-    thinking: ["off", "high"],
-    defaultThinking: "high",
-  },
+  { value: "gemini-web:gemini-argon", provider: "gemini-web", label: "Gemini 4 Argon (app web)", thinking: ["low", "high"], defaultThinking: "high" },
+  { value: "gemini-web:gemini-pro", provider: "gemini-web", label: "Gemini 3.1 Pro (app web)", thinking: ["low", "high"], defaultThinking: "high" },
+  { value: "gemini-web:gemini-flash", provider: "gemini-web", label: "Gemini 3.8 Flash (app web)", thinking: ["low", "high"], defaultThinking: "low" },
+  // Kimi Code : reasoning_effort low / high / max ; K3.1 Pro toujours avec réflexion.
+  { value: "kimi:k3.1-pro", provider: "kimi", label: "Kimi K3.1 Pro", thinking: ["low", "high", "max"], defaultThinking: "high" },
+  { value: "kimi:k3.1-pro-highspeed", provider: "kimi", label: "Kimi K3.1 Pro Highspeed", thinking: ["low", "high", "max"], defaultThinking: "high" },
+  { value: "kimi:kimi-for-coding", provider: "kimi", label: "Kimi K2.8", thinking: ["off", "low", "high", "max"], defaultThinking: "high" },
 ];
 
 const OPENROUTER_THINKING: readonly ThinkingLevel[] = ["off", "low", "medium", "high", "xhigh"];
@@ -335,8 +210,10 @@ export function thinkingFromRef(
     return "high";
   }
   if (model?.provider === "kimi") {
-    if (model.name === "kimi-k2.7-code") return "high";
+    // Kimi Code : low / high / max (medium → high, xhigh → max).
     if (model.effort === "none") return "off";
+    if (model.effort === "low") return "low";
+    if (model.effort === "max" || model.effort === "xhigh") return "max";
     return "high";
   }
   if (model?.provider === "openrouter") {
@@ -391,11 +268,13 @@ export function modelRefWithThinking(
     if (thinking === "xhigh" || thinking === "max") return { ...model, name, effort: "high" };
     return { ...model, name, effort: thinking };
   }
-  if (model.provider === "kimi" && model.name === "kimi-k2.7-code") {
+  if (thinking === "off") return { ...model, effort: "none" };
+  if (model.provider === "kimi") {
+    // Kimi Code : low / high / max.
+    if (thinking === "minimal" || thinking === "low") return { ...model, effort: "low" };
+    if (thinking === "xhigh" || thinking === "max") return { ...model, effort: "max" };
     return { ...model, effort: "high" };
   }
-  if (thinking === "off") return { ...model, effort: "none" };
-  if (model.provider === "kimi") return { ...model, effort: "high" };
   if (model.provider === "openrouter" && thinking === "max") {
     return { ...model, effort: "xhigh" };
   }
@@ -418,25 +297,37 @@ function modelId(provider: string, name: string): ModelId {
   return `${provider}:${name}`;
 }
 
-function supportsOpenAiMaxEffort(modelName: string): boolean {
-  return modelName === "gpt-6" || modelName.startsWith("gpt-6-");
+/** `max` à partir de GPT-5.6, versions numérotées comprises (gpt-6.2-astra). */
+export function supportsOpenAiMaxEffort(modelName: string): boolean {
+  const v = /^gpt-(\d+)(?:\.(\d+))?/.exec(modelName);
+  if (!v) return false;
+  const major = Number(v[1]);
+  const minor = Number(v[2] ?? 0);
+  return major > 5 || (major === 5 && minor >= 6);
 }
 
 function normalizedModelName(provider: string, name: string): string {
   if (provider === "google") return normalizedGoogleModelName(name);
+  if (provider === "kimi") return ALIAS_KIMI[name] ?? name;
   return name;
 }
 
+// Identifiants retirés (une conversation qui les porte s'ouvre sur le remplaçant).
+const ALIAS_GOOGLE: Record<string, string> = {
+  "gemini-3.8-flash": "gemini-3.8-flash-tiered",
+  "gemini-3.8-flash-preview": "gemini-3.8-flash-tiered",
+  "gemini-3.8-flash-low": "gemini-3.8-flash-tiered",
+  "gemini-3.8-flash-medium": "gemini-3.8-flash-tiered",
+  "gemini-3.8-flash-high": "gemini-3.8-flash-tiered",
+  "gemini-3-flash-agent": "gemini-3.8-flash-tiered",
+  "claude-opus-4-6-thinking": "gemini-4-hydrogen-sonar",
+  "claude-sonnet-4-6": "gemini-4-hydrogen-sonar",
+  "gpt-oss-120b-medium": "gemini-4-hydrogen-sonar",
+};
+const ALIAS_KIMI: Record<string, string> = { "kimi-k2.7-code": "k3.1-pro" };
+
 function normalizedGoogleModelName(name: string): string {
-  if (name === "gemini-3.8-flash-preview") return "gemini-3.8-flash";
-  if (
-    name === "gemini-3.8-flash-low" ||
-    name === "gemini-3.8-flash-medium" ||
-    name === "gemini-3.8-flash-high"
-  ) {
-    return "gemini-3.8-flash";
-  }
-  return name;
+  return ALIAS_GOOGLE[name] ?? name;
 }
 
 export function selectionsFromSettings(

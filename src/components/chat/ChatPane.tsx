@@ -79,6 +79,7 @@ import { classeJeton, decouperJetons } from "./jetonsMessage"; // couleurs
 import { IndicateursSession } from "./IndicateursSession"; // commandes
 import { MenuModeles } from "./MenuModeles";
 import { useCatalogueModeles } from "../../lib/useCatalogueModeles";
+import { modeleDeRemplacement, modelesProposes } from "../../lib/catalogueModeles";
 import { modelesAvecComptes, type CompteModele } from "../../lib/comptesModeles";
 import { estReveilGuet, formatHeure, texteRelanceSansFin, texteReveil } from "./logiqueIndicateurs"; // commandes
 import { ValidationActions } from "./ValidationActions";
@@ -374,9 +375,8 @@ function selectionForAvailableModels(
   selection: ModeModelSelection,
   availableModels: readonly ModelEntry[],
 ): ModeModelSelection {
-  const entry =
-    availableModels.find((model) => model.value === selection.model) ??
-    availableModels[0];
+  // Modèle retiré : le remplaçant de la même famille, pas le premier venu.
+  const entry = modeleDeRemplacement(selection.model, availableModels);
   if (!entry) return selection;
   return {
     model: entry.value,
@@ -4289,7 +4289,7 @@ export function ChatPane({
                 </button>
                 {modelOpen && !selectorLocked && (
                   <MenuModeles
-                    modeles={availableModels}
+                    modeles={modelesProposes(availableModels, model)}
                     choisi={model}
                     ancre={modelRef}
                     titreFournisseur={titreGroupeModele}

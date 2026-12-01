@@ -248,19 +248,24 @@ pub fn run() {
     // comptes Claude / ChatGPT ajoutés (anthropic~2, openai~2…).
     comptes::installer_comptes_ajoutes(&mut providers);
 
+    // Modèle par défaut calculé d'après la liste du compte (dernier catalogue
+    // gardé : le plus récent, puis le mieux classé) ; l'identifiant écrit ici n'est qu'un repli.
+    let par_defaut = |fournisseur: &str, repli: &str| {
+        ModelRef::new(fournisseur, catalogue::defaut_en_cache(fournisseur).unwrap_or_else(|| repli.to_string()))
+    };
     let default_model = if providers.contains_key("anthropic") {
-        ModelRef::new("anthropic", ANTHROPIC_MODEL_ID).with_effort(Effort::Max)
+        par_defaut("anthropic", ANTHROPIC_MODEL_ID).with_effort(Effort::Max)
     } else if providers.contains_key("openai") {
-        ModelRef::new("openai", OPENAI_MODEL_ID).with_effort(Effort::Medium)
+        par_defaut("openai", OPENAI_MODEL_ID).with_effort(Effort::Medium)
     } else if providers.contains_key("kimi") {
-        ModelRef::new("kimi", KIMI_MODEL_ID).with_effort(Effort::High)
+        par_defaut("kimi", KIMI_MODEL_ID).with_effort(Effort::High)
     } else if providers.contains_key(OPENROUTER_PROVIDER_ID) {
         openrouter_models
             .first()
             .map(default_openrouter_model_ref)
-            .unwrap_or_else(|| ModelRef::new("google", GOOGLE_MODEL_ID).with_effort(Effort::Medium))
+            .unwrap_or_else(|| par_defaut("google", GOOGLE_MODEL_ID).with_effort(Effort::Medium))
     } else {
-        ModelRef::new("google", GOOGLE_MODEL_ID).with_effort(Effort::Medium)
+        par_defaut("google", GOOGLE_MODEL_ID).with_effort(Effort::Medium)
     };
 
     let remote = RemoteRuntime::from_store(&store);

@@ -362,6 +362,27 @@ impl Provider for GoogleProvider {
 }
 
 impl GoogleProvider {
+    /// Models of the account's plan (`v1internal:fetchAvailableModels`): what the
+    /// picker may offer to this account.
+    pub async fn available_models(&self) -> Result<Vec<axecode_core::ListedModel>> {
+        let user_data = self.ensure_user_data().await?;
+        let response = self
+            .post("fetchAvailableModels")
+            .await?
+            .json(&json!({ "project": user_data.project_id }))
+            .send()
+            .await
+            .map_err(|err| AppError::Network(err.to_string()))?;
+        if !response.status().is_success() {
+            return Err(read_http_error(response).await);
+        }
+        let body: Value = response
+            .json()
+            .await
+            .map_err(|err| AppError::Decode(format!("invalid models body: {err}")))?;
+        Ok(parse_available_models(&body))
+    }
+
     async fn post_stream_with_fallbacks(
         &self,
         body: &wire::CodeAssistGenerateRequest,
@@ -407,6 +428,40 @@ impl GoogleProvider {
         }
         Err(last_error.unwrap_or_else(|| AppError::Provider("Antigravity request failed".into())))
     }
+}
+
+/// `{ models: { id: { displayName, disabled, supportsThinking, maxTokens… } },
+/// imageGenerationModelIds }` → chat models (completion and image models left out). A model
+/// listed with `disabled: true` is not included in the plan (`available: false`).
+pub fn parse_available_models(body: &Value) -> Vec<axecode_core::ListedModel> {
+    let images: Vec<&str> = body
+        .get("imageGenerationModelIds")
+        .and_then(Value::as_array)
+        .map(|ids| ids.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let Some(models) = body.get("models").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut listed = models
+        .iter()
+        .filter(|(id, info)| {
+            !images.contains(&id.as_str()) && info.get("supportsThinking").and_then(Value::as_bool) == Some(true)
+        })
+        .map(|(id, info)| {
+            let number = |key: &str| info.get(key).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+            axecode_core::ListedModel {
+                label: info.get("displayName").and_then(Value::as_str).map(str::to_string),
+                context_window: number("maxTokens"),
+                max_output: number("maxOutputTokens"),
+                available: Some(info.get("disabled").and_then(Value::as_bool) != Some(true)),
+                images: info.get("supportsImages").and_then(Value::as_bool),
+                ..axecode_core::ListedModel::new(id.clone())
+            }
+        })
+        .collect::<Vec<_>>();
+    // Same order whatever the JSON map keeps (serde_json « preserve_order » may be on).
+    listed.sort_by(|a, b| a.id.cmp(&b.id));
+    listed
 }
 
 fn build_generate_request(
@@ -917,4 +972,94 @@ fn rough_token_estimate(request: &ProviderRequest) -> u32 {
         chars += tool.input_schema.to_string().chars().count();
     }
     ((chars / 4).max(1)).min(u32::MAX as usize) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axecode_core::Effort;
+
+    fn user() -> GoogleUserData {
+        GoogleUserData { project_id: "projet-essai".into(), user_tier: None, user_tier_name: None }
+    }
+
+    fn body(request: &ProviderRequest) -> Value {
+        let caps = model_info::capabilities(&request.model);
+        serde_json::to_value(build_generate_request(request, &user(), &caps).unwrap()).unwrap()
+    }
+
+    // Format checked against the API on 2026-12-01 (200 with these fields).
+    #[test]
+    fn generate_request_format_for_current_models() {
+        let request = ProviderRequest::new(
+            ModelRef::new("google", "gemini-3.8-flash").with_effort(Effort::Low),
+            vec![ChatMessage::user_text("Bonjour")],
+        );
+        let value = body(&request);
+        assert_eq!(value["model"], "gemini-3.8-flash-tiered");
+        assert_eq!(value["project"], "projet-essai");
+        assert_eq!(value["requestType"], "agent");
+        assert_eq!(value["userAgent"], "antigravity");
+        assert_eq!(value["request"]["contents"][0]["role"], "user");
+        assert_eq!(value["request"]["contents"][0]["parts"][0]["text"], "Bonjour");
+        let thinking = &value["request"]["generationConfig"]["thinkingConfig"];
+        assert_eq!(thinking["thinkingLevel"], "low");
+        assert_eq!(thinking["includeThoughts"], true);
+
+        let request = ProviderRequest::new(
+            ModelRef::new("google", "gemini-4-hydrogen-sonar").with_effort(Effort::Max),
+            vec![ChatMessage::user_text("Bonjour")],
+        );
+        let value = body(&request);
+        assert_eq!(value["model"], "gemini-4-hydrogen-sonar");
+        assert_eq!(value["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "high");
+    }
+
+    #[test]
+    fn gemini_4_tool_call_without_signature_gets_the_skip_signature() {
+        let transcript = vec![
+            ChatMessage::user_text("Quelle heure est-il ?"),
+            ChatMessage {
+                role: Role::Assistant,
+                parts: vec![Part::ToolCall { id: "c1".into(), name: "heure".into(), input: json!({}), meta: None }],
+            },
+            ChatMessage {
+                role: Role::User,
+                parts: vec![Part::ToolResult {
+                    tool_call_id: "c1".into(),
+                    content: "12:00".into(),
+                    images: Vec::new(),
+                    is_error: false,
+                    meta: None,
+                }],
+            },
+        ];
+        let request = ProviderRequest::new(ModelRef::new("google", "gemini-4-hydrogen-sonar"), transcript);
+        let value = body(&request);
+        let call = &value["request"]["contents"][1]["parts"][0];
+        assert_eq!(call["functionCall"]["name"], "heure");
+        assert_eq!(call["thoughtSignature"], "skip_thought_signature_validator");
+    }
+
+    #[test]
+    fn available_models_of_the_plan() {
+        let body = json!({
+            "models": {
+                "gemini-4-hydrogen-sonar": {"supportsThinking": true, "supportsImages": true, "maxTokens": 1_048_576, "maxOutputTokens": 65_536},
+                "gemini-3.8-flash-tiered": {"supportsThinking": true, "maxTokens": 1_048_576},
+                "claude-opus-5-5-disabled": {"displayName": "Claude Opus 5.5", "supportsThinking": true, "disabled": true},
+                "tab_flash_lite_preview": {"maxTokens": 16_384},
+                "gemini-3.1-flash-image": {"displayName": "Gemini 3.1 Flash Image", "supportsImages": true},
+                "image-pense": {"supportsThinking": true}
+            },
+            "imageGenerationModelIds": ["image-pense"]
+        });
+        let models = parse_available_models(&body);
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["claude-opus-5-5-disabled", "gemini-3.8-flash-tiered", "gemini-4-hydrogen-sonar"]);
+        assert_eq!(models[0].available, Some(false));
+        assert_eq!(models[2].available, Some(true));
+        assert_eq!(models[2].context_window, Some(1_048_576));
+        assert_eq!(models[2].images, Some(true));
+    }
 }

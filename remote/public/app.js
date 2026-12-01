@@ -69,30 +69,41 @@ const THINKING_LABELS = { off: "Off", low: "Low", medium: "Medium", high: "High"
 // Static catalog mirrored from the desktop (src/lib/models.ts). "minimal" is
 // desktop-only; the remote protocol clamps it to "low".
 const MODEL_CATALOG = [
-  { value: "anthropic:claude-fable-5-2", provider: "anthropic", label: "Fable 5.2", thinking: ["off", "low", "medium", "high", "xhigh", "max"], defaultThinking: "medium" },
-  { value: "anthropic:claude-mythos-5-2", provider: "anthropic", label: "Mythos 5.2", thinking: ["off", "low", "medium", "high", "xhigh", "max"], defaultThinking: "medium" },
-  { value: "anthropic:claude-fable-5-1", provider: "anthropic", label: "Fable 5.1", thinking: ["off", "low", "medium", "high", "xhigh", "max"], defaultThinking: "medium" },
-  { value: "anthropic:claude-fable-5", provider: "anthropic", label: "Fable 5", thinking: ["off", "low", "medium", "high", "xhigh", "max"], defaultThinking: "medium" },
-  { value: "anthropic:claude-opus-4-8", provider: "anthropic", label: "Opus 4.8", thinking: ["off", "low", "medium", "high", "xhigh", "max"], defaultThinking: "medium" },
-  { value: "anthropic:claude-opus-4-7", provider: "anthropic", label: "Opus 4.7", thinking: ["off", "low", "medium", "high", "xhigh", "max"], defaultThinking: "medium" },
-  { value: "anthropic:claude-opus-4-6", provider: "anthropic", label: "Opus 4.6", thinking: ["off", "low", "medium", "high", "max"], defaultThinking: "medium" },
-  { value: "anthropic:claude-sonnet-4-6", provider: "anthropic", label: "Sonnet 4.6", thinking: ["off", "low", "medium", "high", "max"], defaultThinking: "medium" },
-  { value: "anthropic:claude-haiku-4-5", provider: "anthropic", label: "Haiku 4.5", thinking: ["off", "low", "medium", "high"], defaultThinking: "medium" },
-  { value: "openai:gpt-6-astra", provider: "openai", label: "GPT-6 Astra", thinking: ["off", "low", "medium", "high", "xhigh", "max"], defaultThinking: "medium" },
-  { value: "openai:gpt-5.6-sol", provider: "openai", label: "GPT-5.6 Sol", thinking: ["off", "low", "medium", "high", "xhigh", "max"], defaultThinking: "medium" },
-  { value: "openai:gpt-5.6-terra", provider: "openai", label: "GPT-5.6 Terra", thinking: ["off", "low", "medium", "high", "xhigh", "max"], defaultThinking: "medium" },
-  { value: "openai:gpt-5.6-luna", provider: "openai", label: "GPT-5.6 Luna", thinking: ["off", "low", "medium", "high", "xhigh", "max"], defaultThinking: "medium" },
-  { value: "openai:gpt-5.5", provider: "openai", label: "GPT-5.5", thinking: ["off", "low", "medium", "high", "xhigh"], defaultThinking: "medium" },
-  { value: "openai:gpt-5.4", provider: "openai", label: "GPT-5.4", thinking: ["off", "low", "medium", "high", "xhigh"], defaultThinking: "medium" },
-  { value: "openai:gpt-5.4-mini", provider: "openai", label: "GPT-5.4 Mini", thinking: ["off", "low", "medium", "high", "xhigh"], defaultThinking: "medium" },
-  { value: "openai:gpt-5.3-codex", provider: "openai", label: "GPT-5.3 Codex", thinking: ["off", "low", "medium", "high", "xhigh"], defaultThinking: "medium" },
-  { value: "openai:gpt-5.3-codex-spark", provider: "openai", label: "GPT-5.3 Codex Spark", thinking: ["low", "medium", "high", "xhigh"], defaultThinking: "low" },
-  { value: "openai:gpt-5.2", provider: "openai", label: "GPT-5.2", thinking: ["off", "low", "medium", "high", "xhigh"], defaultThinking: "medium" },
-  { value: "google:gemini-3.1-pro", provider: "google", label: "Gemini 3.1 Pro", thinking: ["low", "medium", "high"], defaultThinking: "high" },
-  { value: "google:gemini-3-flash", provider: "google", label: "Gemini 3 Flash", thinking: ["low", "medium", "high"], defaultThinking: "high" },
-  { value: "google:gemini-3.5-flash", provider: "google", label: "Gemini 3.5 Flash", thinking: ["low", "medium", "high"], defaultThinking: "high" },
-  { value: "kimi:kimi-for-coding", provider: "kimi", label: "Kimi 2.6", thinking: ["off", "high"], defaultThinking: "high" },
+  // Repli seulement : le PC envoie la liste des comptes connectés (« catalogue »).
+  { value: "anthropic:claude-fable-5-2", provider: "anthropic", label: "Fable 5.2", thinking: ["low", "medium", "high", "xhigh", "max"], defaultThinking: "high" },
+  { value: "anthropic:claude-opus-5-5", provider: "anthropic", label: "Opus 5.5", thinking: ["low", "medium", "high", "xhigh", "max"], defaultThinking: "medium" },
+  { value: "anthropic:claude-sonnet-5-5", provider: "anthropic", label: "Sonnet 5.5", thinking: ["low", "medium", "high", "xhigh", "max"], defaultThinking: "high" },
+  { value: "anthropic:claude-haiku-5-5", provider: "anthropic", label: "Haiku 5.5", thinking: ["off", "low", "medium", "high", "xhigh", "max"], defaultThinking: "medium" },
+  { value: "openai:gpt-6.2-sol", provider: "openai", label: "GPT-6.2 Sol", thinking: ["low", "medium", "high", "xhigh", "max"], defaultThinking: "medium" },
+  { value: "openai:gpt-6.2-astra", provider: "openai", label: "GPT-6.2 Astra", thinking: ["low", "medium", "high", "xhigh", "max"], defaultThinking: "medium" },
+  { value: "openai:gpt-6.1-terra", provider: "openai", label: "GPT-6.1 Terra", thinking: ["low", "medium", "high", "xhigh", "max"], defaultThinking: "medium" },
+  { value: "openai:gpt-6-luna", provider: "openai", label: "GPT-6 Luna", thinking: ["low", "medium", "high", "xhigh", "max"], defaultThinking: "medium" },
+  { value: "google:gemini-4-hydrogen-sonar", provider: "google", label: "Gemini 4 Hydrogen", thinking: ["low", "medium", "high"], defaultThinking: "high" },
+  { value: "google:gemini-3.8-flash-tiered", provider: "google", label: "Gemini 3.8 Flash", thinking: ["low", "medium", "high"], defaultThinking: "high" },
+  { value: "google:gemini-3.5-flash-lite", provider: "google", label: "Gemini 3.5 Flash-Lite", thinking: ["low", "medium", "high"], defaultThinking: "medium" },
+  { value: "kimi:k3.1-pro", provider: "kimi", label: "Kimi K3.1 Pro", thinking: ["low", "high", "max"], defaultThinking: "high" },
+  { value: "kimi:kimi-for-coding", provider: "kimi", label: "Kimi K2.8", thinking: ["off", "low", "high", "max"], defaultThinking: "high" },
 ];
+
+const THINKING_ORDER = ["off", "low", "medium", "high", "xhigh", "max"];
+
+/** Entrées d'un fournisseur d'après la liste envoyée par le PC (anciens cachés,
+ *  sauf le modèle de la conversation). */
+function entriesFromCatalogue(provider, list, currentValue) {
+  return list
+    .filter((m) => !m.masque || `${provider}:${m.id}` === currentValue)
+    .map((m) => {
+      const thinking = THINKING_ORDER.filter((t) => (m.reflexion || []).includes(t));
+      const levels = thinking.length ? thinking : ["off"];
+      return {
+        value: `${provider}:${m.id}`,
+        provider,
+        label: m.label || m.id,
+        thinking: levels,
+        defaultThinking: levels.includes(m.reflexionDefaut) ? m.reflexionDefaut : levels[0],
+      };
+    });
+}
 
 function sanitizeOpenRouterName(name) {
   const raw = String(name || "").trim();
@@ -102,9 +113,14 @@ function sanitizeOpenRouterName(name) {
   return raw.slice(colon + 1).trim() || raw;
 }
 
-function buildModelEntries(providers = [], openrouterModels = []) {
+function buildModelEntries(providers = [], openrouterModels = [], catalogue = {}, currentValue = "") {
   const configured = new Set(providers);
-  const entries = MODEL_CATALOG.filter((entry) => configured.has(entry.provider));
+  const entries = [];
+  for (const provider of configured) {
+    const list = catalogue && Array.isArray(catalogue[provider]) ? catalogue[provider] : [];
+    if (list.length) entries.push(...entriesFromCatalogue(provider, list, currentValue));
+    else entries.push(...MODEL_CATALOG.filter((entry) => entry.provider === provider));
+  }
   if (configured.has("openrouter")) {
     for (const model of openrouterModels) {
       entries.push({
@@ -993,8 +1009,14 @@ function App() {
   const showInstallHint = Boolean(session && !installHintDismissed && !isStandaloneDisplay());
   const currentModel = conv ? conv.modeModelSettings?.[mode] || conv.model : null;
   const modelEntries = useMemo(
-    () => buildModelEntries(modelOptions?.providers || [], modelOptions?.openrouterModels || []),
-    [modelOptions],
+    () =>
+      buildModelEntries(
+        modelOptions?.providers || [],
+        modelOptions?.openrouterModels || [],
+        modelOptions?.catalogue || {},
+        currentModel ? `${currentModel.provider}:${normalizeModelName(currentModel.provider, currentModel.name)}` : "",
+      ),
+    [modelOptions, currentModel],
   );
   const currentEntry = modelEntryFor(modelEntries.length > 0 ? modelEntries : MODEL_CATALOG, currentModel);
   const currentThinking = thinkingFromModel(currentModel);
@@ -1154,6 +1176,7 @@ function App() {
       setModelOptions({
         providers: Array.isArray(data.providers) ? data.providers : [],
         openrouterModels: Array.isArray(data.openrouterModels) ? data.openrouterModels : [],
+        catalogue: data.catalogue && typeof data.catalogue === "object" ? data.catalogue : {},
       });
     } catch (err) {
       setError(String(err.message || err));

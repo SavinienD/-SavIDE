@@ -13,8 +13,8 @@ const abonnes = new Set<(c: readonly ModelEntry[]) => void>();
 let enCours: Promise<void> | null = null;
 let minuterie: number | null = null;
 
-function relire(): Promise<void> {
-  enCours ??= invoke<CatalogueDecouvert>("catalogue_modeles", { forcer: false })
+function relire(forcer = false): Promise<void> {
+  enCours ??= invoke<CatalogueDecouvert>("catalogue_modeles", { forcer })
     .then((c) => {
       const suivant = completerCatalogue(MODELS, c);
       if (JSON.stringify(suivant) === JSON.stringify(actuel)) return;
@@ -28,6 +28,12 @@ function relire(): Promise<void> {
       enCours = null;
     });
   return enCours;
+}
+
+/** Bouton « Actualiser » : relit tout de suite la liste des comptes et models.dev. */
+export async function actualiserCatalogue(): Promise<void> {
+  if (enCours) await enCours;
+  await relire(true);
 }
 
 /** Liste des modèles des fournisseurs intégrés (MODELS + découverts). */

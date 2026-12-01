@@ -775,9 +775,16 @@ impl RemoteRuntime {
                 } else {
                     Vec::new()
                 };
+                // Liste des comptes connectés (même calcul que le choix du modèle
+                // du PC : anciens masqués, défaut en tête) ; le téléphone garde sa liste de repli sinon.
+                let catalogue = crate::catalogue::catalogue_modeles(None)
+                    .await
+                    .map(|c| c.modeles)
+                    .unwrap_or_default();
                 Ok(json!({
                     "providers": providers,
                     "openrouterModels": openrouter_models,
+                    "catalogue": catalogue,
                 }))
             }
             RemotePhoneCommand::SetConversationModel {

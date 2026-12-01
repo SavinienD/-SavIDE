@@ -106,6 +106,52 @@ impl KimiProvider {
             .await
             .map_err(|err| AppError::Network(err.to_string()))
     }
+
+    /// Models of the Kimi Code plan (`GET /models`, OpenAI shape).
+    pub async fn available_models(&self) -> Result<Vec<axecode_core::ListedModel>> {
+        let token = self.config.credential.bearer(&self.http).await?;
+        let mut request = self
+            .http
+            .get(format!("{}/models", self.config.base_url.trim_end_matches('/')))
+            .bearer_auth(&token)
+            .header("accept", "application/json");
+        for (key, value) in common_headers()? {
+            request = request.header(key, value);
+        }
+        let response = request.send().await.map_err(|err| AppError::Network(err.to_string()))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(AppError::Provider(format!("models HTTP {status}: {}", body.chars().take(300).collect::<String>())));
+        }
+        let body: Value = response
+            .json()
+            .await
+            .map_err(|err| AppError::Decode(format!("invalid models body: {err}")))?;
+        Ok(parse_models(&body))
+    }
+}
+
+/// `{ data: [{ id, display_name?, context_length?, created? }] }`.
+pub fn parse_models(body: &Value) -> Vec<axecode_core::ListedModel> {
+    let Some(items) = body.get("data").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::HashSet::new();
+    items
+        .iter()
+        .filter_map(|item| {
+            let id = item.get("id").and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty())?;
+            let number = |key: &str| item.get(key).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+            seen.insert(id.to_string()).then(|| axecode_core::ListedModel {
+                label: item.get("display_name").and_then(Value::as_str).map(str::to_string),
+                context_window: number("context_length").or_else(|| number("context_window")),
+                created: item.get("created").and_then(axecode_core::listed_date),
+                rank: u32::try_from(seen.len()).ok(),
+                ..axecode_core::ListedModel::new(id)
+            })
+        })
+        .collect()
 }
 
 #[async_trait]
@@ -143,10 +189,13 @@ impl Provider for KimiProvider {
         }
 
         let caps = model_info::capabilities(&request.model);
+        // Retired id of an old conversation → current model (a mistyped id
+        // falls back to K2.8 Preview without thinking on Kimi's side).
+        let model_name = model_info::canonical_name(&request.model.name);
         let (reasoning_effort, thinking) =
-            effort_to_thinking(&request.model.name, request.effective_effort());
+            effort_to_thinking(&model_name, request.effective_effort());
         let body = wire::ChatCompletionsRequest {
-            model: &request.model.name,
+            model: &model_name,
             messages: to_wire_messages(&request)?,
             tools: request.tools.iter().map(to_wire_tool).collect(),
             max_tokens: Some(request.output_token_budget(&caps)),
@@ -173,20 +222,15 @@ fn effort_to_thinking(
     model_id: &str,
     effort: Option<Effort>,
 ) -> (Option<&'static str>, Option<wire::ThinkingConfig>) {
-    if model_info::is_thinking_only(model_id) {
-        return (Some("high"), Some(wire::ThinkingConfig { kind: "enabled" }));
-    }
-
+    // Kimi Code: reasoning_effort low / high / max ; the K3.1 Pro models only
+    // run with thinking (a request with thinking disabled is refused).
+    let enabled = Some(wire::ThinkingConfig { kind: "enabled" });
     match effort.unwrap_or(Effort::High) {
+        Effort::None if model_info::is_thinking_only(model_id) => (Some("low"), enabled),
         Effort::None => (None, Some(wire::ThinkingConfig { kind: "disabled" })),
-        Effort::Low => (Some("low"), Some(wire::ThinkingConfig { kind: "enabled" })),
-        Effort::Medium => (
-            Some("medium"),
-            Some(wire::ThinkingConfig { kind: "enabled" }),
-        ),
-        Effort::High | Effort::Xhigh | Effort::Max => {
-            (Some("high"), Some(wire::ThinkingConfig { kind: "enabled" }))
-        }
+        Effort::Low => (Some("low"), enabled),
+        Effort::Medium | Effort::High => (Some("high"), enabled),
+        Effort::Xhigh | Effort::Max => (Some("max"), enabled),
     }
 }
 
@@ -468,5 +512,35 @@ async fn read_http_error(response: reqwest::Response) -> AppError {
         }
     } else {
         AppError::Provider(format!("HTTP {status}: {message}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reasoning_efforts_of_kimi_code() {
+        let effort = |id: &str, e: Effort| effort_to_thinking(id, Some(e)).0;
+        assert_eq!(effort("k3.1-pro", Effort::None), Some("low"));
+        assert!(effort_to_thinking("k3.1-pro", Some(Effort::None)).1.is_some_and(|t| t.kind == "enabled"));
+        assert_eq!(effort("k3.1-pro", Effort::Max), Some("max"));
+        assert_eq!(effort("k3.1-pro", Effort::Medium), Some("high"));
+        assert_eq!(effort("kimi-for-coding", Effort::None), None);
+        assert_eq!(effort("kimi-for-coding", Effort::Low), Some("low"));
+    }
+
+    #[test]
+    fn models_of_the_plan() {
+        let body = json!({"object": "list", "data": [
+            {"id": "k3.1-pro", "context_length": 1_048_576, "created": 1_792_713_600},
+            {"id": "kimi-for-coding"}, {"id": "k3.1-pro"}, {"id": " "}
+        ]});
+        let models = parse_models(&body);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].context_window, Some(1_048_576));
+        assert_eq!(models[0].rank, Some(1));
+        assert_eq!(models[1].id, "kimi-for-coding");
     }
 }
