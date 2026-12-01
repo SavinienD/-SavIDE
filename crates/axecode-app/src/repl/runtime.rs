@@ -110,6 +110,9 @@ pub(crate) struct StablePrefix {
     pub system: Option<String>,
     /// (history index of a user message, state text sent with it)
     pub states: Vec<(usize, String)>,
+    /// Last harness layer sent in a message (history index, layer text):
+    /// a changed layer is sent once, not with every later message.
+    pub layer: Option<(usize, String)>,
 }
 
 impl Shared {

@@ -836,7 +836,10 @@ async fn pause(delay: Duration, sink: &Arc<dyn TurnSink>) -> bool {
 ///
 /// * The system prompt is frozen at its first value; if the stable part later
 ///   changes (harness edited during the conversation), the new layer is sent
-///   as session state instead.
+///   as session state instead, ONCE: with the first user message that sees
+///   this version of the layer. Later messages only carry the volatile
+///   state, until the layer changes again (or its message leaves the
+///   history: compaction, edit; it is then sent again once).
 /// * Session state (todo, goal, peer messages...) is attached to the user
 ///   message it was sent with, and that same text is sent again with that
 ///   message on every later request.
@@ -853,28 +856,48 @@ pub(crate) fn stable_request(
         }
         _ => (system, ""),
     };
-    let mut state = volatile.to_string();
     let frozen = prefix.system.get_or_insert_with(|| stable.to_string()).clone();
-    if frozen != stable {
-        let layer = reminders
+    // Entries past the end of the history (compaction, edit) are forgotten.
+    let len = history.len();
+    prefix.states.retain(|(index, _)| *index < len);
+    // The layer already sent is only still seen if its message is still sent.
+    let carried = prefix.layer.as_ref().is_some_and(|(index, _)| {
+        history.get(*index).is_some_and(|message| message.role == Role::User)
+            && prefix.states.iter().any(|(known, _)| known == index)
+    });
+    if !carried {
+        prefix.layer = None;
+    }
+    // Once a layer has been sent, a return to the frozen one is a change too.
+    let layer = if frozen != stable || prefix.layer.is_some() {
+        reminders
             .iter()
             .map(|block| block.trim())
             .filter(|block| !block.is_empty())
             .collect::<Vec<_>>()
-            .join("\n\n");
-        if !layer.is_empty() {
-            state = format!("{layer}\n\n{state}").trim().to_string();
-        }
-    }
-    // Entries past the end of the history (compaction, edit) are forgotten.
-    let len = history.len();
-    prefix.states.retain(|(index, _)| *index < len);
+            .join("\n\n")
+    } else {
+        String::new()
+    };
+    let layer_due = !layer.is_empty() && prefix.layer.as_ref().map_or(true, |(_, sent)| *sent != layer);
     if let Some(last) = len.checked_sub(1) {
         let is_user = history[last].role == Role::User;
         let known = prefix.states.iter().any(|(index, _)| *index == last);
-        let unchanged = prefix.states.last().is_some_and(|(_, text)| *text == state);
-        if is_user && !known && !state.is_empty() && !unchanged {
-            prefix.states.push((last, state));
+        if is_user && !known {
+            let mut state = volatile.to_string();
+            if layer_due {
+                state = format!("{layer}\n\n{state}").trim().to_string();
+            }
+            let unchanged = prefix.states.last().is_some_and(|(_, text)| *text == state);
+            if !state.is_empty() && !unchanged {
+                prefix.states.push((last, state));
+                if layer_due {
+                    prefix.layer = Some((last, layer));
+                }
+            } else if unchanged && layer_due {
+                // Same text as the previous state: that message carries it.
+                prefix.layer = prefix.states.last().map(|(index, _)| (*index, layer));
+            }
         }
     }
     let mut sent = history.to_vec();
@@ -1020,6 +1043,142 @@ mod stable_prefix_tests {
         // A third request of the same turn (tool round) changes nothing earlier.
         let (_, sent_3) = stable_request(&mut prefix, &system, at, &reminders, &history);
         assert_eq!(json(&sent_2[2]), json(&sent_3[2]));
+    }
+
+    // One user turn: question, request, answer; returns what was sent.
+    fn user_turn(
+        prefix: &mut super::super::runtime::StablePrefix,
+        history: &mut Vec<ChatMessage>,
+        turn: usize,
+        layer: &str,
+    ) -> (String, Vec<ChatMessage>) {
+        history.push(ChatMessage::user_text(format!("question {turn}")));
+        let (system, at, reminders) = split(&format!("- {turn} [pending] tour {turn}"), layer);
+        let sent = stable_request(prefix, &system, at, &reminders, history);
+        history.push(ChatMessage {
+            role: Role::Assistant,
+            parts: vec![Part::Text { text: format!("answer {turn}"), meta: None }],
+        });
+        sent
+    }
+
+    fn big_layer(version: &str) -> String {
+        format!("## Notes\n- {version}\n{}", "- mémoire du harnais, assez longue pour peser\n".repeat(1000))
+    }
+
+    fn carriers(sent: &[ChatMessage], marker: &str) -> usize {
+        sent.iter()
+            .filter(|message| serde_json::to_string(message).unwrap().contains(marker))
+            .count()
+    }
+
+    fn sent_chars(sent: &[ChatMessage]) -> usize {
+        sent.iter()
+            .flat_map(|message| message.parts.iter())
+            .map(|part| match part {
+                Part::Text { text, .. } => text.chars().count(),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// (a) Harness changed after turn 1, volatile state different on every
+    /// turn: the new layer is carried by exactly one message.
+    #[test]
+    fn changed_layer_is_sent_once_over_twenty_turns() {
+        let mut prefix = super::super::runtime::StablePrefix::default();
+        let mut history = Vec::new();
+        let (system_1, _) = user_turn(&mut prefix, &mut history, 1, &big_layer("LAYER-V1"));
+        let mut last = Vec::new();
+        for turn in 2..=20 {
+            let (system, sent) = user_turn(&mut prefix, &mut history, turn, &big_layer("LAYER-V2"));
+            assert_eq!(system.as_bytes(), system_1.as_bytes(), "system prompt stays frozen");
+            last = sent;
+        }
+        eprintln!("MESURE historique envoyé au tour 20 : {} caractères", sent_chars(&last));
+        assert_eq!(carriers(&last, "LAYER-V2"), 1);
+        assert!(serde_json::to_string(&last[2]).unwrap().contains("LAYER-V2"), "carried by turn 2");
+        assert_eq!(carriers(&last, "LAYER-V1"), 0);
+        // Every turn still carries its own volatile state.
+        for turn in 1..=20 {
+            assert_eq!(carriers(&last, &format!("tour {turn}\\n")), 1, "state of turn {turn}");
+        }
+    }
+
+    /// (b) Harness changed twice: one carrier per version.
+    #[test]
+    fn each_new_layer_version_is_sent_once() {
+        let mut prefix = super::super::runtime::StablePrefix::default();
+        let mut history = Vec::new();
+        let mut last = Vec::new();
+        for turn in 1..=20 {
+            let version = match turn {
+                1 => "LAYER-V1",
+                2..=10 => "LAYER-V2",
+                _ => "LAYER-V3",
+            };
+            last = user_turn(&mut prefix, &mut history, turn, &big_layer(version)).1;
+        }
+        assert_eq!(carriers(&last, "LAYER-V2"), 1);
+        assert_eq!(carriers(&last, "LAYER-V3"), 1);
+        assert_eq!(carriers(&last, "mémoire du harnais"), 2);
+    }
+
+    /// (c) Compaction drops the carrier: the layer is sent again, once.
+    #[test]
+    fn layer_is_sent_again_once_after_compaction_drops_its_message() {
+        let mut prefix = super::super::runtime::StablePrefix::default();
+        let mut history = Vec::new();
+        user_turn(&mut prefix, &mut history, 1, &big_layer("LAYER-V1"));
+        for turn in 2..=5 {
+            user_turn(&mut prefix, &mut history, turn, &big_layer("LAYER-V2"));
+        }
+        history = vec![ChatMessage::user_text("<compacted_history>\nsummary\n</compacted_history>")];
+        let (system, at, reminders) = split("- after compaction", &big_layer("LAYER-V2"));
+        let (_, sent) = stable_request(&mut prefix, &system, at, &reminders, &history);
+        assert_eq!(carriers(&sent, "LAYER-V2"), 0, "its message is gone");
+        history.push(ChatMessage {
+            role: Role::Assistant,
+            parts: vec![Part::Text { text: "answer".into(), meta: None }],
+        });
+        let mut last = Vec::new();
+        for turn in 6..=12 {
+            last = user_turn(&mut prefix, &mut history, turn, &big_layer("LAYER-V2")).1;
+        }
+        assert_eq!(carriers(&last, "LAYER-V2"), 1);
+        assert!(serde_json::to_string(&last[2]).unwrap().contains("LAYER-V2"), "next user message");
+    }
+
+    /// (d) Harness unchanged: no layer in the messages (as before).
+    #[test]
+    fn unchanged_layer_is_never_sent_in_messages() {
+        let mut prefix = super::super::runtime::StablePrefix::default();
+        let mut history = Vec::new();
+        let mut last = Vec::new();
+        let mut system = String::new();
+        for turn in 1..=20 {
+            (system, last) = user_turn(&mut prefix, &mut history, turn, &big_layer("LAYER-V1"));
+        }
+        assert!(system.contains("LAYER-V1"));
+        assert_eq!(carriers(&last, "LAYER-V1"), 0);
+        assert_eq!(carriers(&last, "mémoire du harnais"), 0);
+    }
+
+    /// A harness edited, then put back as it was: the frozen version is
+    /// sent once more, so the latest layer in the history is the right one.
+    #[test]
+    fn layer_put_back_as_frozen_is_sent_once() {
+        let mut prefix = super::super::runtime::StablePrefix::default();
+        let mut history = Vec::new();
+        user_turn(&mut prefix, &mut history, 1, &big_layer("LAYER-V1"));
+        user_turn(&mut prefix, &mut history, 2, &big_layer("LAYER-V2"));
+        let mut last = Vec::new();
+        for turn in 3..=8 {
+            last = user_turn(&mut prefix, &mut history, turn, &big_layer("LAYER-V1")).1;
+        }
+        assert_eq!(carriers(&last, "LAYER-V2"), 1);
+        assert_eq!(carriers(&last, "LAYER-V1"), 1);
+        assert!(serde_json::to_string(&last[4]).unwrap().contains("LAYER-V1"));
     }
 }
 
