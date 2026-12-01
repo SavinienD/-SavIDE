@@ -2,15 +2,17 @@
  * voix — enregistrement du micro dans la WebView (getUserMedia + MediaRecorder,
  * webm/opus) et niveau sonore (AnalyserNode) pour l'onde affichée.
  *
- * WebView2 (Windows) : la première demande ouvre l'invite d'autorisation du micro
- * de WebView2 ; la décision est mémorisée dans le profil de l'appli. Si Windows
+ * WebView2 (Windows) : depuis voix-rapide, l'appli accorde le micro à sa propre
+ * interface sans l'invite de WebView2 (src-tauri/src/voix.rs, autoriser_micro). Si Windows
  * bloque le micro (Paramètres > Confidentialité > Microphone > « Autoriser les
- * applications de bureau »), getUserMedia échoue : l'interface propose alors la
- * dictée Windows (Win+H). La capture native (cpal côté Rust) reste possible si
+ * applications de bureau »), getUserMedia échoue : l'interface propose alors d'ouvrir
+ * ce réglage, et la dictée Windows (Win+H) en secours. La capture native (cpal côté Rust) reste possible si
  * WebView2 venait à bloquer MediaRecorder : non nécessaire à ce jour.
  */
 
-export type ErreurMicro = "non-supporte" | "refuse" | "aucun-micro" | "occupe" | "autre";
+// voix-rapide — « bloque-systeme » : refus du système (Windows : Confidentialité > Microphone ;
+// Chromium/WebView2 le signale par « Permission denied by system »), distinct d'un refus de l'appli.
+export type ErreurMicro = "non-supporte" | "refuse" | "bloque-systeme" | "aucun-micro" | "occupe" | "autre";
 
 export type Enregistrement = { blob: Blob; mime: string; dureeMs: number };
 
@@ -33,6 +35,8 @@ export function microDisponible(): boolean {
 
 export function classerErreurMicro(err: unknown): ErreurMicro {
   const nom = (err as { name?: string } | null)?.name ?? "";
+  const detail = (err as { message?: string } | null)?.message ?? "";
+  if (nom === "NotAllowedError" && /by system/i.test(detail)) return "bloque-systeme";
   if (nom === "NotAllowedError" || nom === "SecurityError" || nom === "PermissionDeniedError") return "refuse";
   if (nom === "NotFoundError" || nom === "OverconstrainedError" || nom === "DevicesNotFoundError") return "aucun-micro";
   if (nom === "NotReadableError" || nom === "TrackStartError" || nom === "AbortError") return "occupe";
@@ -53,13 +57,18 @@ export function messageErreurMicro(type: ErreurMicro, plateforme: Plateforme = p
     case "non-supporte":
       return "Enregistrement audio indisponible dans cette fenêtre.";
     case "refuse":
+    case "bloque-systeme":
       if (plateforme === "mac")
         return "Micro refusé par macOS. Autorisez SavIDE dans Réglages Système > Confidentialité et sécurité > Micro, puis relancez l'appli.";
       if (plateforme === "windows")
-        return "Micro refusé. Autorisez-le (invite de l'appli, ou Paramètres Windows > Confidentialité > Microphone > « Autoriser les applications de bureau »).";
+        return type === "bloque-systeme"
+          ? "Windows bloque le micro. Dans Paramètres Windows > Confidentialité et sécurité > Microphone, activez « Accès au microphone » et « Autoriser les applications de bureau à accéder au microphone », puis réessayez."
+          : "Micro refusé. Dans Paramètres Windows > Confidentialité et sécurité > Microphone, activez « Accès au microphone » et « Autoriser les applications de bureau à accéder au microphone », puis réessayez.";
       return "Micro refusé. Autorisez l'accès au micro pour SavIDE dans les réglages du système.";
     case "aucun-micro":
-      return "Aucun micro détecté.";
+      return plateforme === "windows"
+        ? "Aucun micro détecté. Branchez un micro ou choisissez-en un dans Paramètres Windows > Système > Son > Entrée."
+        : "Aucun micro détecté.";
     case "occupe":
       return "Le micro est occupé par une autre application.";
     default:

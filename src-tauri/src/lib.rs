@@ -355,7 +355,10 @@ pub fn run() {
             Ok(())
         })
         // chaque vue est surveillée (processus WebView2 mort, page figée).
-        .on_page_load(|webview, _| gardien_page::surveiller(webview))
+        .on_page_load(|webview, _| {
+            gardien_page::surveiller(webview);
+            voix::autoriser_micro(webview); // voix-rapide : micro sans invite WebView2
+        })
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::Destroyed => {
                 gardien_page::fenetre_detruite(window.label());
@@ -432,6 +435,7 @@ pub fn run() {
             comptes::disconnect_provider_account,
             voix::voix_ouvrir_reglages_micro,
             voix::voix_modele_local, // micro-local
+            voix::voix_prechauffer, // voix-rapide
             import_dossier::push_folder_cloud,
             // daemon
             daemon_client::daemon_status,

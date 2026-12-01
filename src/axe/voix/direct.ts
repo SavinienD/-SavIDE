@@ -84,8 +84,16 @@ export function choisirTaille(reglage: ReglageTaille, mesure: MesureTaille | nul
 }
 
 /**
+ * voix-rapide — seuil du « moyen » (small) sur le poste : au-delà de 1× le temps réel en
+ * moyenne, le « petit » (base) est retenu. Mesuré le 01/12/2026 sur un portable Windows
+ * i7-1265U : small 4,9-8,1 s pour 5,3 s de voix (1,0-1,5×), donc le texte arrivait 5 à 8 s
+ * après la fin de la phrase ; base 1,4-3,5 s. Avant : 2× (small gardé sur ce portable).
+ */
+export const SEUIL_MOYEN = 1;
+
+/**
  * Note la durée d'un morceau transcrit par le modèle « moyen » (moyenne glissante du
- * facteur temps réel). Au-delà de 2× le temps réel (dès 2 morceaux, ou d’emblée à 3×),
+ * facteur temps réel). Au-delà de `SEUIL_MOYEN` (dès 2 morceaux, ou d’emblée à 1,5×),
  * le « petit » est retenu. Une mesure d'un autre modèle ne change rien.
  */
 export function noterMesure(
@@ -100,7 +108,7 @@ export function noterMesure(
   const avant = mesure && mesure.taille === "moyen" && maintenant - mesure.le <= VALIDITE_MESURE_MS ? mesure : null;
   const n = (avant?.echantillons ?? 0) + 1;
   const moyenne = avant ? (avant.facteur * avant.echantillons + facteur) / n : facteur;
-  const tropLent = (n >= 2 && moyenne > SEUIL_TEMPS_REEL) || facteur > SEUIL_TEMPS_REEL * 1.5;
+  const tropLent = (n >= 2 && moyenne > SEUIL_MOYEN) || facteur > SEUIL_MOYEN * 1.5;
   return { taille: tropLent ? "petit" : "moyen", facteur: Math.round(moyenne * 100) / 100, echantillons: n, le: maintenant };
 }
 

@@ -142,13 +142,9 @@ fn contexte() -> &'static Mutex<Option<(String, WhisperContext)>> {
     C.get_or_init(|| Mutex::new(None))
 }
 
-/// Transcription (bloquante : à lancer dans spawn_blocking).
-pub fn transcrire_pcm(chemin: &std::path::Path, echantillons: &[f32], amorce: &str, audio_ctx: Option<u32>) -> Result<String, String> {
-    if echantillons.len() < 1600 {
-        return Ok(String::new()); // moins de 0,1 s
-    }
+/// Garde le modèle `chemin` chargé dans `garde` (lecture du fichier si un autre, ou aucun, l'est).
+fn charger(garde: &mut Option<(String, WhisperContext)>, chemin: &std::path::Path) -> Result<(), String> {
     let cle = chemin.display().to_string();
-    let mut garde = contexte().lock().map_err(|_| "moteur local bloqué".to_string())?;
     if garde.as_ref().map(|(c, _)| c != &cle).unwrap_or(true) {
         *garde = None;
         // GPU (Metal) quand la fonction est compilée (Mac Apple Silicon), et attention
@@ -159,6 +155,32 @@ pub fn transcrire_pcm(chemin: &std::path::Path, echantillons: &[f32], amorce: &s
             .map_err(|e| format!("modèle illisible\u{a0}: {e}"))?;
         *garde = Some((cle, ctx));
     }
+    Ok(())
+}
+
+/// voix-rapide — charge le modèle à l'avance (début de dictée) ; erreurs ignorées : la
+/// transcription les redonnera.
+pub fn precharger(chemin: &std::path::Path) {
+    if let Ok(mut garde) = contexte().lock() {
+        let _ = charger(&mut garde, chemin);
+    }
+}
+
+/// voix-rapide — fils de calcul de whisper.cpp : 4 au plus. Mesuré le 01/12/2026 sur un
+/// portable i7-1265U (12 fils logiques : 2 cœurs rapides + 8 cœurs lents) avec whisper.cpp
+/// small q8_0, phrase de 5,3 s : 4 fils 4,9-8,1 s, 8 fils 35-59 s (les cœurs lents et la
+/// synchronisation entre fils freinent tout le calcul). Avant : jusqu'à 8.
+pub fn fils_calcul(logiques: usize) -> usize {
+    logiques.clamp(1, 4)
+}
+
+/// Transcription (bloquante : à lancer dans spawn_blocking).
+pub fn transcrire_pcm(chemin: &std::path::Path, echantillons: &[f32], amorce: &str, audio_ctx: Option<u32>) -> Result<String, String> {
+    if echantillons.len() < 1600 {
+        return Ok(String::new()); // moins de 0,1 s
+    }
+    let mut garde = contexte().lock().map_err(|_| "moteur local bloqué".to_string())?;
+    charger(&mut garde, chemin)?;
     let (_, ctx) = garde.as_ref().expect("contexte chargé");
     let mut etat = ctx.create_state().map_err(|e| e.to_string())?;
     let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
@@ -173,7 +195,7 @@ pub fn transcrire_pcm(chemin: &std::path::Path, echantillons: &[f32], amorce: &s
     if let Some(ctx) = audio_ctx {
         p.set_audio_ctx(ctx as _);
     }
-    let fils = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
+    let fils = fils_calcul(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4));
     p.set_n_threads(fils as _);
     etat.full(p, echantillons).map_err(|e| format!("transcription locale\u{a0}: {e}"))?;
     let mut texte = String::new();
@@ -205,6 +227,10 @@ mod tests {
         let b = base64::engine::general_purpose::STANDARD.encode([0f32.to_le_bytes(), 0.5f32.to_le_bytes()].concat());
         assert_eq!(pcm_depuis_base64(&b).unwrap(), vec![0.0, 0.5]);
         assert!(pcm_depuis_base64("AAA=").is_err());
+        assert_eq!(fils_calcul(12), 4);
+        assert_eq!(fils_calcul(8), 4);
+        assert_eq!(fils_calcul(2), 2);
+        assert_eq!(fils_calcul(0), 1);
         assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 

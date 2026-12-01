@@ -58,6 +58,11 @@ test("auto : moyen par défaut, petit si le moyen dépasse 2× le temps réel", 
   assert.equal(D.choisirTaille("auto", m, t0 + D.VALIDITE_MESURE_MS + 1), "moyen");
   // d’emblée à plus de 3× : petit tout de suite (mesuré sur la VM : small 10 s pour 3 s).
   assert.equal(D.noterMesure(null, "moyen", 3000, 10160, t0).taille, "petit");
+  // voix-rapide : portable Windows, small ≈ 1,2× le temps réel sur 2 morceaux -> petit (base).
+  const p1 = D.noterMesure(null, "moyen", 5300, 5270, t0);
+  assert.equal(p1.taille, "moyen");
+  assert.equal(D.noterMesure(p1, "moyen", 5300, 8080, t0).taille, "petit");
+  assert.equal(D.SEUIL_MOYEN, 1);
 });
 
 test("texte provisoire et aperçu trop lent", () => {
