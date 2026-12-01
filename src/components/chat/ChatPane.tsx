@@ -1959,7 +1959,7 @@ export function ChatPane({
       const pane = bodyRef.current?.parentElement;
       const actif = document.activeElement;
       if (!pane || !(actif === document.body || pane.contains(actif))) return;
-      // axe:saisie192 - dans la zone de saisie, Ctrl+Fin va à la fin du texte (comportement normal).
+      // saisie192 - dans la zone de saisie, Ctrl+Fin va à la fin du texte (comportement normal).
       if (actif instanceof HTMLTextAreaElement || actif instanceof HTMLInputElement || (actif as HTMLElement | null)?.isContentEditable) return;
       event.preventDefault();
       allerEnBas();

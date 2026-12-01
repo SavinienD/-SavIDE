@@ -31,7 +31,7 @@ export function memoriserPrompt(conversationId: string, texte: string) {
 }
 
 /** Global (absents de la conversation) puis conversation ; plus anciens d'abord.
- *  axe:saisie192 - l'historique ne mélange plus les autres conversations ni les autres projets. */
+ *  saisie192 - l'historique ne mélange plus les autres conversations ni les autres projets. */
 export function historiquePrompts(conversationId: string): string[] {
   return lire(cleConv(conversationId));
 }
@@ -39,7 +39,7 @@ export function historiquePrompts(conversationId: string): string[] {
 export type EtatHistorique = { index: number | null; brouillon: string };
 
 /** Nouveau texte + etat, ou null si la touche ne doit pas etre prise.
- *  axe:saisie192 - un message en cours d'écriture n'est JAMAIS remplacé : l'historique ne s'ouvre que
+ *  saisie192 - un message en cours d'écriture n'est JAMAIS remplacé : l'historique ne s'ouvre que
  *  sur une zone vide, et ne continue que tant que le texte affiché est l'entrée rappelée, intacte. */
 export function naviguer(
   sens: "haut" | "bas",

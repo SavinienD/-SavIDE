@@ -1,4 +1,4 @@
-// axe:saisie192 - historique des prompts : un message en cours n'est jamais écrasé.
+// saisie192 - historique des prompts : un message en cours n'est jamais écrasé.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
