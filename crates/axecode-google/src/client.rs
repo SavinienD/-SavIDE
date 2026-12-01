@@ -656,6 +656,18 @@ fn unsupported_schema_field(key: &str) -> bool {
 }
 
 fn to_contents(transcript: &[ChatMessage], model: &str) -> Result<Vec<wire::Content>> {
+    // A functionResponse must carry the name of its functionCall, or Antigravity
+    // answers 400 INVALID_ARGUMENT « Request contains an invalid argument. » (checked 2026-12-01).
+    // Only ids produced by Gemini are prefixed `name__id`; the ids of a conversation started
+    // with Claude (`toolu_…`) or ChatGPT (`call_…`) are not, so the name is looked up here.
+    let call_names: std::collections::HashMap<&str, &str> = transcript
+        .iter()
+        .flat_map(|message| message.parts.iter())
+        .filter_map(|part| match part {
+            Part::ToolCall { id, name, .. } => Some((id.as_str(), name.as_str())),
+            _ => None,
+        })
+        .collect();
     let mut contents = Vec::new();
     for message in transcript {
         let role = match message.role {
@@ -721,7 +733,10 @@ fn to_contents(transcript: &[ChatMessage], model: &str) -> Result<Vec<wire::Cont
                     is_error,
                     ..
                 } => {
-                    let (name, raw_id) = split_prefixed_tool_id(tool_call_id);
+                    let (name, raw_id) = match call_names.get(tool_call_id.as_str()) {
+                        Some(name) => split_tool_id(name, tool_call_id),
+                        None => split_prefixed_tool_id(tool_call_id),
+                    };
                     let mut response = json!({
                         "output": content,
                     });
@@ -791,6 +806,18 @@ fn split_prefixed_tool_id(id: &str) -> (String, String) {
 }
 
 fn thought_signature(meta: &Option<Value>) -> Option<String> {
+    // A signature written by another provider (Claude: `provider: anthropic`) is refused by
+    // Gemini 3.8 Flash and 3.5 Flash-Lite: 400 « Invalid thought signature. » (checked 2026-12-01;
+    // Gemini 4 Hydrogen ignores it). Only Google signatures are replayed; a function call without
+    // one gets `skip_thought_signature_validator`. Signatures move fine between Gemini models.
+    let foreign = meta
+        .as_ref()
+        .and_then(|meta| meta.get("provider"))
+        .and_then(Value::as_str)
+        .is_some_and(|provider| !provider.is_empty() && provider != "google");
+    if foreign {
+        return None;
+    }
     meta.as_ref()
         .and_then(|meta| {
             meta.get("signature")
@@ -1039,6 +1066,70 @@ mod tests {
         let call = &value["request"]["contents"][1]["parts"][0];
         assert_eq!(call["functionCall"]["name"], "heure");
         assert_eq!(call["thoughtSignature"], "skip_thought_signature_validator");
+    }
+
+    // Conversation started with Claude, then Gemini chosen: the tool ids are
+    // `toolu_…` (no `name__` prefix). Before the fix the response was named `generic_tool` → 400.
+    #[test]
+    fn function_response_carries_the_name_of_its_call_whatever_the_id() {
+        let transcript = vec![
+            ChatMessage::user_text("Calcule"),
+            ChatMessage {
+                role: Role::Assistant,
+                parts: vec![
+                    Part::ToolCall { id: "toolu_01AbC".into(), name: "python".into(), input: json!({"code": "6*7"}), meta: Some(json!({"provider": "anthropic", "signature": "sig-claude"})) },
+                    Part::ToolCall { id: "python__call_9".into(), name: "python".into(), input: json!({"code": "1"}), meta: None },
+                ],
+            },
+            ChatMessage {
+                role: Role::User,
+                parts: vec![
+                    Part::ToolResult { tool_call_id: "toolu_01AbC".into(), content: "42".into(), images: Vec::new(), is_error: false, meta: None },
+                    Part::ToolResult { tool_call_id: "python__call_9".into(), content: "1".into(), images: Vec::new(), is_error: false, meta: None },
+                    Part::ToolResult { tool_call_id: "inconnu".into(), content: "?".into(), images: Vec::new(), is_error: false, meta: None },
+                ],
+            },
+        ];
+        let request = ProviderRequest::new(ModelRef::new("google", "gemini-4-hydrogen-sonar").with_effort(Effort::Low), transcript);
+        let value = body(&request);
+        let calls = &value["request"]["contents"][1]["parts"];
+        let responses = &value["request"]["contents"][2]["parts"];
+        assert_eq!(calls[0]["functionCall"]["name"], "python");
+        assert_eq!(calls[0]["functionCall"]["id"], "toolu_01AbC");
+        assert_eq!(responses[0]["functionResponse"]["name"], "python");
+        assert_eq!(responses[0]["functionResponse"]["id"], "toolu_01AbC");
+        assert_eq!(calls[1]["functionCall"]["id"], "call_9");
+        assert_eq!(responses[1]["functionResponse"]["name"], "python");
+        assert_eq!(responses[1]["functionResponse"]["id"], "call_9");
+        assert_eq!(responses[2]["functionResponse"]["name"], "generic_tool");
+        // Claude signature: not replayed to Gemini, the call gets the skip signature.
+        assert_eq!(calls[0]["thoughtSignature"], "skip_thought_signature_validator");
+    }
+
+    #[test]
+    fn only_google_signatures_are_replayed() {
+        let transcript = vec![
+            ChatMessage::user_text("Bonjour"),
+            ChatMessage {
+                role: Role::Assistant,
+                parts: vec![
+                    Part::Thinking { text: "pensée de Claude".into(), meta: Some(json!({"provider": "anthropic", "signature": "sig-claude"})) },
+                    Part::Thinking { text: "pensée de Gemini".into(), meta: Some(json!({"provider": "google", "signature": "sig-gemini"})) },
+                    Part::Text { text: "ancien".into(), meta: Some(json!({"signature": "sig-sans-fournisseur"})) },
+                    Part::ToolCall { id: "toolu_1".into(), name: "python".into(), input: json!({}), meta: Some(json!({"provider": "anthropic", "signature": "sig-claude"})) },
+                    Part::ToolCall { id: "python__c2".into(), name: "python".into(), input: json!({}), meta: Some(json!({"provider": "google", "signature": "sig-appel"})) },
+                ],
+            },
+        ];
+        let request = ProviderRequest::new(ModelRef::new("google", "gemini-3.8-flash-tiered"), transcript);
+        let value = body(&request);
+        let parts = &value["request"]["contents"][1]["parts"];
+        assert!(parts[0].get("thoughtSignature").is_none());
+        assert_eq!(parts[0]["thought"], true);
+        assert_eq!(parts[1]["thoughtSignature"], "sig-gemini");
+        assert_eq!(parts[2]["thoughtSignature"], "sig-sans-fournisseur");
+        assert_eq!(parts[3]["thoughtSignature"], "skip_thought_signature_validator");
+        assert_eq!(parts[4]["thoughtSignature"], "sig-appel");
     }
 
     #[test]

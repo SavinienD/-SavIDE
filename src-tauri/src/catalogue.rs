@@ -324,8 +324,14 @@ fn reflexion(fournisseur: &str, c: &Candidat) -> Vec<String> {
         }
     };
     let ui: Vec<&str> = annonces.iter().map(|x| if x == "none" { "off" } else { x.as_str() }).collect();
-    let niveaux: Vec<String> =
-        NIVEAUX.iter().filter(|n| ui.contains(n) && permis.contains(n)).map(|n| (*n).to_string()).collect();
+    let niveaux: Vec<String> = NIVEAUX
+        .iter()
+        .filter(|n| ui.contains(n) && permis.contains(n))
+        // models.dev may announce `minimal` for a model that Antigravity refuses
+        // with it (400) : the picker only offers what the model accepts.
+        .filter(|n| fournisseur != "google" || **n != "minimal" || axecode_google::model_info::accepts_minimal(&c.liste.id))
+        .map(|n| (*n).to_string())
+        .collect();
     if niveaux.is_empty() {
         defaut()
     } else {
@@ -756,6 +762,24 @@ mod tests {
         assert!(l[0].defaut);
         assert_eq!(l[0].reflexion, ["low", "medium", "high"], "xhigh refusé par Antigravity");
         assert_eq!(l[1].reflexion, ["minimal", "low", "medium", "high"]);
+    }
+
+    #[test]
+    fn google_minimal_retire_si_le_modele_le_refuse() {
+        // Matrice réelle du 01/12/2026 : Gemini 4 Hydrogen et 3.8 Flash refusent
+        // `minimal` (400), Flash-Lite l'accepte ; xhigh refusé par tous.
+        let liste = vec![m("gemini-4-hydrogen-sonar"), m("gemini-3.8-flash-tiered"), m("gemini-3.5-flash-lite")];
+        let tous = ["minimal", "low", "medium", "high", "xhigh"];
+        let metas = vec![
+            efforts(Meta { nom: Some("Gemini 4 Hydrogen".into()), ..meta("gemini-4-hydrogen", "gemini", "2026-11-12") }, &tous),
+            efforts(Meta { nom: Some("Gemini 3.8 Flash".into()), ..meta("gemini-3.8-flash", "gemini-flash", "2026-09-02") }, &tous),
+            efforts(meta("gemini-3.5-flash-lite", "gemini-flash-lite", "2026-07-21"), &tous),
+        ];
+        let l = construire("google", &liste, &metas);
+        let niveaux = |id: &str| l.iter().find(|x| x.id == id).unwrap().reflexion.clone();
+        assert_eq!(niveaux("gemini-4-hydrogen-sonar"), ["low", "medium", "high"]);
+        assert_eq!(niveaux("gemini-3.8-flash-tiered"), ["low", "medium", "high"]);
+        assert_eq!(niveaux("gemini-3.5-flash-lite"), ["minimal", "low", "medium", "high"]);
     }
 
     #[test]
