@@ -1,5 +1,5 @@
 // indic-travail — « ça travaille » pour un dossier ou une conversation, même quand ce sont
-// seulement ses agents (demande de Savinien, 24/11/2026) : le chiffre d'un dossier (barre
+// seulement ses agents (demande utilisateur, 24/11/2026) : le chiffre d'un dossier (barre
 // 1 2 3…) et l'icône d'une conversation deviennent un rond animé dès que quelque chose y
 // travaille. Partie pure (testée sous node, sans Tauri) ; la collecte est dans useActivite.ts.
 //
