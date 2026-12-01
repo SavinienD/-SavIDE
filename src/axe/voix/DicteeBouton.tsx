@@ -178,9 +178,9 @@ export function DicteeBouton({ workspacePath, conversationId, modele, onTexte }:
                 Dictée Windows (Win+H)
               </button>
             )}
-            {d.erreur.reglagesMac && (
+            {d.erreur.reglagesMicro && (
               <button type="button" onClick={d.ouvrirReglagesMicro}>
-                Ouvrir les Réglages
+                {d.erreur.reglagesMicro === "windows" ? "Ouvrir les paramètres du micro" : "Ouvrir les Réglages"}
               </button>
             )}
             <button type="button" onClick={() => void d.demarrer()}>

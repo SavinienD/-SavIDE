@@ -85,7 +85,8 @@ export function useDictee({ workspacePath, modele, conversationId, onTexte }: Op
   const [phase, setPhase] = useState<PhaseDictee>("repos");
   const [niveaux, setNiveaux] = useState<number[]>(() => Array(NB_BARRES).fill(0));
   const [dureeMs, setDureeMs] = useState(0);
-  const [erreur, setErreur] = useState<{ message: string; winH: boolean; reglagesMac?: boolean } | null>(null);
+  // voix-rapide — reglagesMicro : bouton qui ouvre le réglage du micro du système (Windows ou Mac).
+  const [erreur, setErreur] = useState<{ message: string; winH: boolean; reglagesMicro?: "windows" | "mac" | null } | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const enregistreur = useRef<EnregistreurVoix | null>(null);
   const demandeCourante = useRef<string | null>(null);
@@ -332,10 +333,15 @@ export function useDictee({ workspacePath, modele, conversationId, onTexte }: Op
     animation.current = window.requestAnimationFrame(tick);
   }, []);
 
-  // Win+H n'existe que sous Windows ; sur Mac, un refus du micro propose d'ouvrir les Réglages.
-  const echouer = useCallback((message: string, winH = true, reglagesMac = false) => {
+  // Win+H n'existe que sous Windows ; un refus du micro propose d'ouvrir le réglage du micro
+  // du système (Mac : Réglages ; Windows : Paramètres > Confidentialité > Microphone).
+  const echouer = useCallback((message: string, winH = true, reglagesMicro = false) => {
     const plateforme = plateformeCourante();
-    setErreur({ message, winH: winH && plateforme === "windows", reglagesMac: reglagesMac && plateforme === "mac" });
+    setErreur({
+      message,
+      winH: winH && plateforme === "windows",
+      reglagesMicro: reglagesMicro && plateforme !== "linux" ? plateforme : null,
+    });
     cibleRef.current = null;
     setCible(null);
     setPhase("erreur");
@@ -357,12 +363,18 @@ export function useDictee({ workspacePath, modele, conversationId, onTexte }: Op
     setPhase("demarrage");
     setNiveaux(Array(NB_BARRES).fill(0));
     setDureeMs(0);
+    // voix-rapide — le modèle local est chargé en mémoire pendant l'ouverture du micro et les
+    // premiers mots (avant : chargé au 1er morceau, qui attendait la lecture du fichier).
+    const reglagesDebut = lireReglagesVoix();
+    void invoke("voix_prechauffer", {
+      input: { modeleLocal: modeleDe(choisirTaille(reglageTaille(reglagesDebut.modeleLocal), lireMesure())) },
+    }).catch(() => undefined);
     try {
       await enr.demarrer();
     } catch (err) {
       enregistreur.current = null;
       const type = classerErreurMicro(err);
-      echouer(messageErreurMicro(type), true, type === "refuse");
+      echouer(messageErreurMicro(type), true, type === "refuse" || type === "bloque-systeme");
       return;
     }
     if (enregistreur.current !== enr) {

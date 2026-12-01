@@ -487,7 +487,9 @@ pub(crate) struct VoixEtatInput {
     workspace_path: Option<String>,
 }
 
-/// macOS : ouvre Réglages Système > Confidentialité et sécurité > Micro.
+/// Ouvre le réglage du micro du système : macOS, Réglages Système > Confidentialité et
+/// sécurité > Micro ; Windows (voix-rapide), Paramètres > Confidentialité et sécurité >
+/// Microphone (« Autoriser les applications de bureau à accéder au microphone »).
 #[tauri::command]
 pub(crate) async fn voix_ouvrir_reglages_micro() -> std::result::Result<(), String> {
     #[cfg(target_os = "macos")]
@@ -498,10 +500,110 @@ pub(crate) async fn voix_ouvrir_reglages_micro() -> std::result::Result<(), Stri
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     {
-        Err("disponible seulement sur macOS".into())
+        crate::__nw_std("explorer.exe")
+            .arg(REGLAGE_MICRO_WINDOWS)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        Err("disponible seulement sur macOS et Windows".into())
+    }
+}
+
+/// Page des Paramètres Windows qui règle l'accès au micro.
+pub(crate) const REGLAGE_MICRO_WINDOWS: &str = "ms-settings:privacy-microphone";
+
+/// voix-rapide — adresse de l'interface de l'appli (jamais une page du navigateur intégré
+/// ni un site) : seule elle reçoit le micro sans invite.
+pub(crate) fn origine_appli(uri: &str) -> bool {
+    let uri = uri.trim().to_ascii_lowercase();
+    ["http://tauri.localhost", "https://tauri.localhost", "tauri://localhost", "http://localhost:1420"]
+        .iter()
+        .any(|base| uri == *base || uri.starts_with(&format!("{base}/")))
+}
+
+/// voix-rapide — Windows : WebView2 accorde le micro à l'interface de l'appli sans son invite.
+/// Avant, la 1re dictée ouvrait l'invite de WebView2 ; un « Bloquer » (ou l'invite fermée)
+/// restait mémorisé dans le profil et chaque dictée échouait ensuite (« micro refusé »)
+/// sans moyen simple de revenir en arrière. Le réglage de Windows (Confidentialité >
+/// Microphone) reste maître : s'il bloque, getUserMedia échoue et l'interface propose de
+/// l'ouvrir. Les autres demandes (caméra, autres origines) gardent le comportement normal.
+pub(crate) fn autoriser_micro<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
+    let label = webview.label().to_string();
+    {
+        static FAITES: std::sync::OnceLock<StdMutex<HashSet<String>>> = std::sync::OnceLock::new();
+        let mut faites = FAITES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        if !faites.insert(label) {
+            return;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use webview2_com::Microsoft::Web::WebView2::Win32::*;
+        use webview2_com::PermissionRequestedEventHandler;
+        let _ = webview.with_webview(|plateforme| unsafe {
+            let Ok(core) = plateforme.controller().CoreWebView2() else { return };
+            let gestion = PermissionRequestedEventHandler::create(Box::new(|_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                args.PermissionKind(&mut kind)?;
+                if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+                    let mut uri = windows_core::PWSTR::null();
+                    args.Uri(&mut uri)?;
+                    if origine_appli(&webview2_com::take_pwstr(uri)) {
+                        args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+                    }
+                }
+                Ok(())
+            }));
+            let mut jeton = 0i64;
+            let _ = core.add_PermissionRequested(&gestion, &mut jeton);
+            // Un « Bloquer » déjà mémorisé dans le profil ne repasse pas par l'événement :
+            // l'état enregistré de l'interface est remis à « autorisé ».
+            use windows_core::Interface;
+            if let Ok(profil) = core
+                .cast::<ICoreWebView2_13>()
+                .and_then(|c| c.Profile())
+                .and_then(|p| p.cast::<ICoreWebView2Profile4>())
+            {
+                let origine = windows_core::HSTRING::from("http://tauri.localhost");
+                let fini = webview2_com::SetPermissionStateCompletedHandler::create(Box::new(|_| Ok(())));
+                let _ = profil.SetPermissionState(
+                    COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+                    &origine,
+                    COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+                    &fini,
+                );
+            }
+        });
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct VoixPrechaufferInput {
+    #[serde(default)]
+    modele_local: Option<String>,
+}
+
+/// voix-rapide — au début d'une dictée : le modèle local (s'il est déjà sur le poste) est
+/// chargé en mémoire pendant l'ouverture du micro et les premiers mots. Rend la main tout de suite.
+#[tauri::command]
+pub(crate) async fn voix_prechauffer(
+    app: AppHandle,
+    input: Option<VoixPrechaufferInput>,
+) -> std::result::Result<Value, String> {
+    let m = crate::voix_local::modele(input.and_then(|i| i.modele_local).as_deref());
+    if !crate::voix_local::present(&app, m) {
+        return Ok(json!({"ok": false, "modele": m.nom}));
+    }
+    let chemin = crate::voix_local::chemin(&app, m)?;
+    tokio::task::spawn_blocking(move || crate::voix_local::precharger(&chemin));
+    Ok(json!({"ok": true, "modele": m.nom}))
 }
 
 /// État des moteurs pour Réglages > Dictée : `voice.status` de chaque service,
@@ -540,6 +642,17 @@ pub(crate) async fn voix_modele_local(app: AppHandle, input: VoixModeleInput) ->
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn micro_accorde_seulement_a_l_interface_de_l_appli() {
+        assert!(super::origine_appli("http://tauri.localhost/"));
+        assert!(super::origine_appli("http://tauri.localhost/index.html"));
+        assert!(super::origine_appli("tauri://localhost"));
+        assert!(super::origine_appli("http://localhost:1420/"));
+        assert!(!super::origine_appli("http://tauri.localhost.evil.example/"));
+        assert!(!super::origine_appli("https://example.com/"));
+        assert!(!super::origine_appli("http://localhost:8080/"));
+        assert_eq!(super::REGLAGE_MICRO_WINDOWS, "ms-settings:privacy-microphone");
+    }
     #[test]
     fn texte_deja_transcrit_saute_la_retranscription() {
         let lire = |v: serde_json::Value| serde_json::from_value::<super::VoixTranscrireInput>(v).unwrap();
