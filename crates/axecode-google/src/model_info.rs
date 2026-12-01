@@ -60,7 +60,9 @@ pub fn canonical_model(model: &ModelRef) -> ModelRef {
     canonical
 }
 
-fn accepts_minimal(model_id: &str) -> bool {
+/// Checked 2026-12-01: Gemini 4 Hydrogen and 3.8 Flash answer 400 « Thinking level
+/// MINIMAL is not supported for this model » ; 3.5 / 3.1 Flash-Lite and 3 Flash accept it.
+pub fn accepts_minimal(model_id: &str) -> bool {
     match model_info(model_id) {
         Some(info) => info.minimal,
         // Unknown: Gemini 4 and later refuse `minimal`; Flash-Lite accepts it.
