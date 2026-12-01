@@ -30,16 +30,17 @@ export function memoriserPrompt(conversationId: string, texte: string) {
   }
 }
 
-/** Global (absents de la conversation) puis conversation ; plus anciens d'abord. */
+/** Global (absents de la conversation) puis conversation ; plus anciens d'abord.
+ *  axe:saisie192 - l'historique ne mélange plus les autres conversations ni les autres projets. */
 export function historiquePrompts(conversationId: string): string[] {
-  const conv = lire(cleConv(conversationId));
-  const vus = new Set(conv);
-  return [...lire(CLE_GLOBALE).filter((x) => !vus.has(x)), ...conv];
+  return lire(cleConv(conversationId));
 }
 
 export type EtatHistorique = { index: number | null; brouillon: string };
 
-/** Nouveau texte + etat, ou null si la touche ne doit pas etre prise. */
+/** Nouveau texte + etat, ou null si la touche ne doit pas etre prise.
+ *  axe:saisie192 - un message en cours d'écriture n'est JAMAIS remplacé : l'historique ne s'ouvre que
+ *  sur une zone vide, et ne continue que tant que le texte affiché est l'entrée rappelée, intacte. */
 export function naviguer(
   sens: "haut" | "bas",
   texte: string,
@@ -47,17 +48,21 @@ export function naviguer(
   liste: string[],
   etat: EtatHistorique,
 ): { texte: string; etat: EtatHistorique } | null {
+  const enNavigation = etat.index !== null && etat.index < liste.length && texte === liste[etat.index];
+  if (!enNavigation) {
+    if (sens === "bas" || texte.trim() !== "" || liste.length === 0) return null;
+    const index = liste.length - 1;
+    return { texte: liste[index], etat: { index, brouillon: texte } };
+  }
   const surPremiere = !texte.slice(0, curseur).includes("\n");
   const surDerniere = !texte.slice(curseur).includes("\n");
-  if (texte !== "" && (sens === "haut" ? !surPremiere : !surDerniere)) return null;
+  if (sens === "haut" ? !surPremiere : !surDerniere) return null;
+  const courant = etat.index as number;
   if (sens === "haut") {
-    if (liste.length === 0) return null;
-    const brouillon = etat.index === null ? texte : etat.brouillon;
-    const index = etat.index === null ? liste.length - 1 : Math.max(0, etat.index - 1);
-    return { texte: liste[index], etat: { index, brouillon } };
+    const index = Math.max(0, courant - 1);
+    return { texte: liste[index], etat: { index, brouillon: etat.brouillon } };
   }
-  if (etat.index === null) return null;
-  const index = etat.index + 1;
+  const index = courant + 1;
   if (index >= liste.length) return { texte: etat.brouillon, etat: { index: null, brouillon: "" } };
   return { texte: liste[index], etat: { index, brouillon: etat.brouillon } };
 }
