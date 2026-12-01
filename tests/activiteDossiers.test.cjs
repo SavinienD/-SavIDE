@@ -17,8 +17,8 @@ Module._extensions[".ts"] = (module, filename) => {
 };
 const A = require(path.resolve(__dirname, "../src/lib/activiteDossiers.ts"));
 
-const PROJET = "\\\\?\\C:\\Users\\Savinien\\Documents\\prime agent";
-const AUTRE = "C:\\Users\\Savinien\\Documents\\autre";
+const PROJET = "\\\\?\\C:\\Users\\Alice\\Documents\\mon projet";
+const AUTRE = "C:\\Users\\Alice\\Documents\\autre";
 const s = (id, status, parentId, workspaceId = PROJET, extra = {}) => ({ id, status, parentId, workspaceId, ...extra });
 const table = (...liste) => A.tableSessions(liste);
 const calc = (sessions, tours = [], service = null) => A.calculerActivite({ sessions, tours, service });
@@ -33,7 +33,7 @@ test("rien ne tourne : dossier et conversation au repos, chiffre gardé", () => 
 test("seuls les sous-agents travaillent : la conversation et son dossier sont occupés", () => {
   const a = calc(table(s("c1", "idle"), s("sa1", "running", "c1"), s("sa2", "running", "sa1", "/tmp/worktree")));
   assert.equal(A.conversationOccupee(a, "c1"), true);
-  assert.deepEqual(A.compteDossier(a, "c:/users/savinien/documents/prime agent"), { conversations: 0, agents: 2 });
+  assert.deepEqual(A.compteDossier(a, "c:/users/alice/documents/mon projet"), { conversations: 0, agents: 2 });
   // le petit-enfant dans un worktree compte pour le dossier de la conversation racine
   assert.equal(A.occupe(A.compteDossier(a, "/tmp/worktree")), false);
   assert.equal(A.texteEnCours(A.compteDossier(a, PROJET)), "En cours\u00a0: 2 agents");
@@ -110,7 +110,7 @@ test("événements « status » : parent et dossier gardés, archivée retirée,
 });
 
 test("dossiers de l'espace cloud : sous-dossier ou racine entière", () => {
-  const a = calc(table(s("r1", "running", undefined, "/home/axe-savinien/work/site"), s("r2", "idle", undefined, "/home/axe-savinien/work/docs"), s("sa", "running", "r2", "/home/axe-savinien/work/docs")));
+  const a = calc(table(s("r1", "running", undefined, "/home/axe-alice/work/site"), s("r2", "idle", undefined, "/home/axe-alice/work/docs"), s("sa", "running", "r2", "/home/axe-alice/work/docs")));
   assert.deepEqual(A.compteDossierCloud(a, "site"), { conversations: 1, agents: 0 });
   assert.deepEqual(A.compteDossierCloud(a, "docs"), { conversations: 0, agents: 1 });
   assert.deepEqual(A.compteDossierCloud(a, ""), { conversations: 1, agents: 1 });
