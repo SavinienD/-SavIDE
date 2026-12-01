@@ -45,9 +45,22 @@ test("Rust : un seul appel à install(), démon interdit pendant l'installation"
 
 test("hook NSIS : boucle jusqu'à ce que plus rien ne tourne, démons avant python", () => {
   const h = lire("src-tauri/windows/hooks.nsh");
-  assert.match(h, /!macro NSIS_HOOK_PREINSTALL/);
-  assert.match(h, /for \(\$\$i=0/, "pas de boucle : un python.exe relancé survit");
-  assert.match(h, /Count -eq 0\) \{ break \}/);
-  assert.match(h, /Sort-Object \{ \$\$_\.ProcessName -like 'python\*' \}/, "python avant le démon");
-  assert.ok(!/\$_\./.test(h.replace(/\$\$_\./g, "")), "$ non échappé pour NSIS");
+  const s = lire("src-tauri/windows/arret-processus.ps1");
+  // Installation ET désinstallation, par le script partagé avec updater.rs.
+  assert.match(h, /!macro NSIS_HOOK_PREINSTALL\s+!insertmacro AXE_ARRET_PROCESSUS\s+!macroend/);
+  assert.match(h, /!macro NSIS_HOOK_PREUNINSTALL\s+!insertmacro AXE_ARRET_PROCESSUS\s+!macroend/);
+  assert.match(h, /File "\/oname=\$PLUGINSDIR\\arret-processus\.ps1"/);
+  // Installeur 32 bits : PowerShell 64 bits (Sysnative) ; le chemin des exe par Win32_Process.
+  assert.match(h, /\$WINDIR\\Sysnative\\WindowsPowerShell\\v1\.0\\powershell\.exe/);
+  assert.match(s, /Win32_Process/);
+  assert.ok(!/\$_\.Path\b/.test(s), "Get-Process .Path est vide pour un exe 64 bits vu d'un PowerShell 32 bits");
+  // Boucle : 3 contrôles vides de suite ; exe (démons) avant python.exe ; jamais l'appelant.
+  assert.match(s, /for \(\$i = 0; \$i -lt \$tours; \$i\+\+\)/, "pas de boucle : un python.exe relancé survit");
+  assert.match(s, /if \(\$vides -ge 3\) \{ break \}/);
+  assert.match(s, /Sort-Object \{ Est-Python \$_ \}/, "python avant le démon");
+  assert.match(s, /ParentProcessId/);
+  // nsExec : 1024 caractères au plus (NSIS_MAX_STRLEN).
+  for (const l of h.split("\n").filter((l) => l.includes("nsExec::Exec"))) assert.ok(l.length + 520 < 1024, l);
+  assert.ok(!/\$_\./.test(h), "$ PowerShell dans le .nsh (à mettre dans le script)");
+  assert.ok(/^[\x00-\x7f]*$/.test(s), "script non ASCII (PowerShell 5.1 lit en ANSI)");
 });
