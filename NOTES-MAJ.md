@@ -1,10 +1,10 @@
 Nouveautés
-- Mode sans fenêtre : savide -p et --mode json ; pilotage depuis Zed (ACP).
-- Bascule de fournisseur (au choix) quand un fournisseur tombe.
-- Fichiers Apple Pages (.pages) lisibles ; traitement de texte dans les .docx (surlignage, couleurs, polices, listes).
-- Noyau asynchrone (à activer).
+- Le choix du modèle affiche les modèles de votre compte, relus chaque jour et par « Actualiser la liste ».
+- Modèles actuels : GPT-6.2 Sol et Astra, GPT-6.1 Terra, Gemini 4 Hydrogen, Kimi K3.1 Pro.
+- Rond « au travail » sur les dossiers et les conversations.
 Changements
-- Après une compaction ou une reprise, l'agent sait quelles variables il a gardées.
-- cua-driver mis à jour en 0.59.4.
+- Anciens modèles retirés du choix ; une conversation qui en utilise un s'ouvre toujours.
+- Modèle par défaut : le plus récent disponible sur votre compte.
 Corrections
-- cua-driver : commandes de l'outil remises à jour ; plus d'arrêt sur un accent dans une sortie coupée.
+- Gemini (abonnement Google) répond de nouveau, outils compris.
+- Effort maximal bien envoyé aux modèles GPT-6.2.
