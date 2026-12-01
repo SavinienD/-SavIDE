@@ -168,10 +168,78 @@ fn nettoyer_marqueur(app: &AppHandle, courante: &str) {
     }
 }
 
+/// Script d'arrêt des processus du dossier de l'appli, PARTAGÉ avec l'installeur NSIS
+/// (`windows/hooks.nsh`, NSIS_HOOK_PREINSTALL / PREUNINSTALL) : une seule logique pour
+/// la mise à jour depuis l'appli, l'installeur lancé à la main et la désinstallation.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const SCRIPT_ARRET: &str = include_str!("../windows/arret-processus.ps1");
+
+/// Arguments de PowerShell pour lancer le script d'arrêt sur `dossier` (pur, testé).
+/// Le dossier est passé sans barre finale : `"C:\x\"` échapperait le guillemet.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn arguments_arret(script: &std::path::Path, dossier: &std::path::Path) -> Vec<String> {
+    let d = dossier.to_string_lossy();
+    let d = d.trim_end_matches(['\\', '/']);
+    vec![
+        "-NoProfile".into(),
+        "-NonInteractive".into(),
+        "-ExecutionPolicy".into(),
+        "Bypass".into(),
+        "-File".into(),
+        script.to_string_lossy().into_owned(),
+        "-Dossier".into(),
+        d.to_string(),
+    ]
+}
+
+/// cua-driver embarqué (ressource `cua-driver/`) : Windows à côté de l'exe, macOS dans
+/// Contents/Resources, Linux dans usr/lib/<produit> (pur, testé). Seul celui de l'appli
+/// est arrêté, jamais un cua-driver installé à part par l'utilisateur.
+pub(crate) fn cua_embarques(dir_exe: &std::path::Path, produit: &str) -> Vec<std::path::PathBuf> {
+    let nom = if cfg!(windows) { "cua-driver.exe" } else { "cua-driver" };
+    [dir_exe.to_path_buf(), dir_exe.join("../Resources"), dir_exe.join("../lib").join(produit)]
+        .into_iter()
+        .map(|base| base.join("cua-driver").join(nom))
+        .collect()
+}
+
+/// Lance `cmd` et attend sa fin `delai` au plus (tuée au-delà). `true` si code 0.
+async fn executer_avec_delai(mut cmd: tokio::process::Command, delai: std::time::Duration) -> bool {
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let Ok(mut enfant) = cmd.spawn() else { return false };
+    match tokio::time::timeout(delai, enfant.wait()).await {
+        Ok(Ok(statut)) => statut.success(),
+        _ => {
+            let _ = enfant.kill().await;
+            false
+        }
+    }
+}
+
+/// `cua-driver stop` sur le cua-driver embarqué : arrêt propre de son démon `serve`.
+async fn arreter_cua(app: &AppHandle) {
+    let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) else {
+        return;
+    };
+    for bin in cua_embarques(&dir, &app.package_info().name) {
+        if bin.is_file() {
+            let mut cmd = tokio::process::Command::new(&bin);
+            cmd.arg("stop");
+            let _ = executer_avec_delai(cmd, std::time::Duration::from_secs(5)).await;
+        }
+    }
+}
+
 /// Avant de lancer l'installeur : arrêt propre du démon (et donc des noyaux Python
-/// qu'il porte), puis fin de tout processus restant lancé depuis le dossier de
-/// l'appli (python.exe de python-runtime, démon détaché…), sauf nous-mêmes.
-/// Sans cela NSIS échoue sur « python-runtime\DLLs\_bz2.pyd » ouvert en écriture.
+/// qu'il porte), `cua-driver stop`, puis (Windows) le script partagé avec l'installeur,
+/// qui arrête tout processus restant lancé depuis le dossier de l'appli (sauf nous) et
+/// attend que plus rien n'y tourne. Sans cela NSIS échoue sur « Erreur lors de
+/// l'ouverture du fichier en écriture : ...\python-runtime\...\*.pyd ».
 async fn arreter_noyaux(app: &AppHandle) {
     use tauri::Manager;
     let client = app.state::<crate::daemon_client::DaemonState>().client.lock().await.take();
@@ -182,25 +250,46 @@ async fn arreter_noyaux(app: &AppHandle) {
         )
         .await;
     }
-    // Windows : on tue (démons d'abord, python.exe ensuite) et on ATTEND qu'il ne
-    // reste plus rien dans le dossier, jusqu'à 15 s.
+    arreter_cua(app).await;
     #[cfg(windows)]
     {
         if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
-            for _ in 0..30 {
-                let restants = processus_du_dossier(&dir);
-                let ordre = ordre_arret(&restants, std::process::id());
-                if ordre.is_empty() {
-                    break;
+            if !script_arret(&dir).await {
+                // Secours (PowerShell absent ou bloqué) : arrêt direct, démons d'abord,
+                // python.exe ensuite, jusqu'à 15 s.
+                for _ in 0..30 {
+                    let restants = processus_du_dossier(&dir);
+                    let ordre = ordre_arret(&restants, std::process::id());
+                    if ordre.is_empty() {
+                        break;
+                    }
+                    for pid in ordre {
+                        tuer(pid);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 }
-                for pid in ordre {
-                    tuer(pid);
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             }
         }
     }
     tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+}
+
+/// Lance `arret-processus.ps1` (PowerShell 64 bits) sur `dir` ; `true` si le dossier est libre.
+#[cfg(windows)]
+async fn script_arret(dir: &std::path::Path) -> bool {
+    let script = std::env::temp_dir().join(format!("axe-arret-processus-{}.ps1", std::process::id()));
+    if std::fs::write(&script, SCRIPT_ARRET).is_err() {
+        return false;
+    }
+    let ps = std::env::var_os("SystemRoot")
+        .map(|r| std::path::PathBuf::from(r).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| "powershell".into());
+    let mut cmd = tokio::process::Command::new(ps);
+    cmd.args(arguments_arret(&script, dir));
+    let ok = executer_avec_delai(cmd, std::time::Duration::from_secs(60)).await;
+    let _ = std::fs::remove_file(&script);
+    ok
 }
 
 #[cfg(windows)]
@@ -499,6 +588,48 @@ mod tests {
         ];
         assert_eq!(ordre_arret(&procs, 12), vec![11, 10, 13]);
         assert!(ordre_arret(&[(5, "SavIDE".into())], 5).is_empty());
+    }
+
+    #[test]
+    fn script_arret_partage_avec_l_installeur() {
+        // Même script pour la mise à jour depuis l'appli et pour l'installeur NSIS.
+        let hooks = include_str!("../windows/hooks.nsh");
+        assert!(hooks.contains("arret-processus.ps1"));
+        for hook in ["!macro NSIS_HOOK_PREINSTALL", "!macro NSIS_HOOK_PREUNINSTALL"] {
+            let corps = &hooks[hooks.find(hook).expect(hook)..];
+            let corps = &corps[..corps.find("!macroend").unwrap()];
+            assert!(corps.contains("!insertmacro AXE_ARRET_PROCESSUS"), "{hook}");
+        }
+        // L'installeur est 32 bits : PowerShell 64 bits par Sysnative, jamais « powershell » nu.
+        assert!(hooks.contains(r"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"));
+        // nsExec : 1024 caractères au plus (NSIS_MAX_STRLEN), $INSTDIR / $PLUGINSDIR compris (≈ 260 chacun).
+        for ligne in hooks.lines().filter(|l| l.contains("nsExec::Exec")) {
+            assert!(ligne.len() + 2 * 260 < 1024, "ligne nsExec trop longue : {ligne}");
+        }
+        // Le chemin des exe se lit par Win32_Process (juste en 32 bits), pas par Get-Process .Path.
+        assert!(SCRIPT_ARRET.is_ascii(), "PowerShell 5.1 lit un .ps1 sans BOM en ANSI");
+        assert!(SCRIPT_ARRET.contains("Win32_Process") && SCRIPT_ARRET.contains("ExecutablePath"));
+        assert!(!SCRIPT_ARRET.contains("$_.Path"));
+        assert!(SCRIPT_ARRET.contains("ParentProcessId"), "jamais l'appelant");
+        assert!(SCRIPT_ARRET.contains("'--daemon', 'shutdown', '--force'"));
+        assert!(SCRIPT_ARRET.contains("@('stop')"), "cua-driver stop");
+    }
+
+    #[test]
+    fn arguments_du_script_d_arret() {
+        let a = arguments_arret(std::path::Path::new("T/a.ps1"), std::path::Path::new(r"C:\Users\x\AppData\Local\SavIDE\"));
+        assert_eq!(a[..5], ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]);
+        assert_eq!(a[5], "T/a.ps1");
+        assert_eq!(a[6], "-Dossier");
+        assert_eq!(a[7], r"C:\Users\x\AppData\Local\SavIDE");
+    }
+
+    #[test]
+    fn cua_embarque_seulement() {
+        let v = cua_embarques(std::path::Path::new("/opt/app/bin"), "Produit");
+        assert_eq!(v.len(), 3);
+        assert!(v.iter().all(|p| p.parent().unwrap().ends_with("cua-driver")));
+        assert!(v[2].starts_with("/opt/app/bin/../lib/Produit"));
     }
 
     #[test]
