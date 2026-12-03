@@ -133,3 +133,16 @@ test("interrogation du service : 5 s, 60 s après un échec", () => {
   assert.equal(A.INTERVALLE_ACTIVITE_MS, 5000);
   assert.equal(A.INTERVALLE_APRES_ECHEC_MS >= 5000, true);
 });
+
+test("0.1.91 : relecture identique = même activité ; tour, agent ou dossier modifié = différent", () => {
+  const base = () => table(s("c1", "running", undefined), s("sa", "running", "c1"));
+  const a = calc(base());
+  const b = calc(base());
+  assert.notEqual(a, b);
+  assert.equal(A.memeActivite(a, b), true);
+  assert.equal(A.memeActivite(a, a), true);
+  assert.equal(A.memeActivite(A.ACTIVITE_VIDE, calc(table())), true);
+  assert.equal(A.memeActivite(a, calc(table(s("c1", "idle", undefined), s("sa", "running", "c1")))), false, "tour");
+  assert.equal(A.memeActivite(a, calc(table(s("c1", "running", undefined), s("sa", "running", "c1"), s("sb", "running", "c1")))), false, "agent");
+  assert.equal(A.memeActivite(a, calc(table(s("c1", "running", undefined, AUTRE), s("sa", "running", "c1", AUTRE)))), false, "dossier");
+});

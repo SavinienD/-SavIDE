@@ -14,6 +14,7 @@ import {
   INTERVALLE_ACTIVITE_MS,
   INTERVALLE_APRES_ECHEC_MS,
   calculerActivite,
+  memeActivite,
   compteDossier,
   compteDossierCloud,
   lireEtatService,
@@ -56,7 +57,9 @@ function demarrer(cle: string, store: Store): () => void {
 
   const publier = () => {
     if (fini) return;
-    store.activite = calculerActivite({ sessions, tours, service });
+    const suivante = calculerActivite({ sessions, tours, service });
+    if (memeActivite(store.activite, suivante)) return; // 0.1.91 : relecture identique, aucun rendu
+    store.activite = suivante;
     for (const f of Array.from(store.abonnes)) f();
   };
   const ecouter = (p: Promise<UnlistenFn>) => {

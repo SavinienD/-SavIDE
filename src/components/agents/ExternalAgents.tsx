@@ -105,7 +105,9 @@ export function ExternalAgents({ workspacePath }: Props) {
   const load = useCallback(async () => {
     if (!connection) return;
     try {
-      setAgents(await serviceAgentsApi.list(connection));
+      const liste = await serviceAgentsApi.list(connection);
+      // 0.1.91 : relecture identique (toutes les 2 s) : pas de rendu.
+      setAgents((avant) => (JSON.stringify(avant) === JSON.stringify(liste) ? avant : liste));
       setUnavailable(false);
       setListError(null);
     } catch (e) {

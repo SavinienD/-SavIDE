@@ -76,7 +76,8 @@ export function IndicateursSession({ workspacePath, conversationId, signal, dern
       const suivant = normaliserEtat(brut);
       if (vientDeSeDeclencher(precedent.current, suivant)) clignoter();
       precedent.current = suivant;
-      setEtat(suivant);
+      // 0.1.91 : relecture identique (toutes les 5 s) : pas de rendu.
+      setEtat((avant) => (JSON.stringify(avant) === JSON.stringify(suivant) ? avant : suivant));
     } catch {
       // Conversation pas encore connue du service : aucun indicateur.
       precedent.current = ETAT_VIDE;

@@ -401,6 +401,12 @@ export function Workspace({
     () => idsOccupes(activiteEspace, streamingConversationIds),
     [activiteEspace, streamingConversationIds],
   );
+  // 0.1.91 : rappel stable (la liste des conversations et les onglets ne sont plus redessinés à
+  // chaque rendu de Workspace par une flèche recréée).
+  const libelleTravail = useCallback(
+    (id: string) => texteConversation(activiteEspace, id, streamingConversationIds.has(id)),
+    [activiteEspace, streamingConversationIds],
+  );
   // e15 — la session cloud, vue depuis n'importe quelle interface : c'est
   // elle qui donne le terminal a onglets (Bash du service, terminal local, agent
   // epingle), meme quand on travaille sur un dossier local.
@@ -3231,7 +3237,7 @@ export function Workspace({
         activeConversation={activeConv}
         streamingIds={streamingConversationIds}
         travailIds={idsAuTravail}
-        libelleTravail={(id) => texteConversation(activiteEspace, id, streamingConversationIds.has(id))}
+        libelleTravail={libelleTravail}
         onSelect={(id) => void selectConversation(id)}
         onCreate={confirmCreate}
         creating={creating}
@@ -3463,7 +3469,7 @@ export function Workspace({
           conversations={conversations}
           activeId={activeConv.id}
           streamingIds={idsAuTravail}
-          libelleTravail={(id) => texteConversation(activiteEspace, id, streamingConversationIds.has(id))}
+          libelleTravail={libelleTravail}
           onSelect={(id) => {
             // bg-e — une conversation choisie dans la liste remplace la vue d'un agent.
             setJournalSession(null);

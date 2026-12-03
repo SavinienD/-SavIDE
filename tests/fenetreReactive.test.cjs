@@ -42,10 +42,11 @@ for (const ext of [".css", ".svg", ".png"]) Module._extensions[ext] = (module) =
 const ecouteurs = new Map();
 const appels = new Map();
 const fn = () => Promise.resolve(undefined);
-const invoke = (cmd) => {
+let invokeActuel = (cmd) => {
   appels.set(cmd, (appels.get(cmd) ?? 0) + 1);
   return Promise.resolve(cmd === "daemon_sessions" ? [] : undefined);
 };
+const invoke = (cmd, args) => invokeActuel(cmd, args);
 const listen = (nom, f) => {
   ecouteurs.set(nom, [...(ecouteurs.get(nom) ?? []), f]);
   return Promise.resolve(() => ecouteurs.set(nom, (ecouteurs.get(nom) ?? []).filter((g) => g !== f)));
@@ -202,4 +203,40 @@ test("banc : tour avec trois sous-agents en flux, appels IPC de la conversation"
   console.log(`MESURE ${path.basename(racine)} : ${evenements} événements du service en ${duree.toFixed(1)} s -> ${total} appels IPC (${(total / duree).toFixed(1)} / s), dont daemon_sessions ${sessionsLues}`);
   await act(async () => { r.unmount(); hote.remove(); });
   if (racine === ici) assert.ok(sessionsLues <= 5, `daemon_sessions relu ${sessionsLues} fois`);
+});
+
+test("banc : activité relue sans changement pendant une minute — rendus de Workspace (et de ChatPane)", async (t) => {
+  // Workspace s'abonne à useActivite ; ChatPane (non mémoïsée) est redessinée avec lui.
+  const { useActivite } = require(path.join(racine, "src/lib/useActivite.ts"));
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const avant = { st: dom.window.setTimeout, ct: dom.window.clearTimeout, si: dom.window.setInterval, ci: dom.window.clearInterval };
+  Object.assign(dom.window, { setTimeout, clearTimeout, setInterval, clearInterval });
+  const liste = [{ id: "c1", status: "running", workspaceId: "/tmp/ws" }, { id: "sa", status: "running", parentId: "c1", workspaceId: "/tmp/ws" }];
+  const invokeAvant = invokeActuel;
+  invokeActuel = (cmd, args) => {
+    appels.set(cmd, (appels.get(cmd) ?? 0) + 1);
+    if (cmd === "daemon_sessions") return Promise.resolve(liste.map((x) => ({ ...x })));
+    if (cmd === "daemon_call" && args?.input?.method === "activite.etat") return Promise.resolve({ attentes: [], agentsCli: [] });
+    if (cmd === "list_active_turns") return Promise.resolve([]);
+    return Promise.resolve(undefined);
+  };
+  let rendus = 0;
+  function Sonde() { useActivite("banc-activite"); rendus++; return null; }
+  const hote = document.createElement("div");
+  document.body.appendChild(hote);
+  const r = createRoot(hote);
+  try {
+    await act(async () => { r.render(React.createElement(Sonde)); });
+    const vide = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+    await act(async () => { t.mock.timers.tick(100); await vide(); });
+    rendus = 0;
+    const lectures0 = (appels.get("daemon_call") ?? 0) + (appels.get("daemon_sessions") ?? 0);
+    for (let s = 0; s < 60; s++) await act(async () => { t.mock.timers.tick(1000); await vide(); });
+    console.log(`MESURE ${path.basename(racine)} : activité inchangée pendant 60 s -> ${rendus} rendus de Workspace (et de ChatPane) par minute (${(appels.get("daemon_call") ?? 0) + (appels.get("daemon_sessions") ?? 0) - lectures0} relectures)`);
+    if (racine === ici) assert.equal(rendus, 0);
+  } finally {
+    await act(async () => { r.unmount(); hote.remove(); });
+    invokeActuel = invokeAvant;
+    Object.assign(dom.window, { setTimeout: avant.st, clearTimeout: avant.ct, setInterval: avant.si, clearInterval: avant.ci });
+  }
 });

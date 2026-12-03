@@ -42,6 +42,23 @@ export type Activite = {
 
 export const ACTIVITE_VIDE: Activite = { conversations: new Map(), dossiers: new Map() };
 
+/** Même activité (relecture sans changement) : rien à redessiner. Lecture de activite.etat toutes
+ *  les 5 s et de sessions.list toutes les 30 s : avant, chaque relecture publiait un nouvel objet et
+ *  la fenêtre (Workspace, ChatPane, liste des conversations, onglets) était redessinée pour rien. */
+export function memeActivite(a: Activite, b: Activite): boolean {
+  if (a === b) return true;
+  if (a.conversations.size !== b.conversations.size || a.dossiers.size !== b.dossiers.size) return false;
+  for (const [id, c] of a.conversations) {
+    const d = b.conversations.get(id);
+    if (!d || d.tour !== c.tour || d.agents !== c.agents) return false;
+  }
+  for (const [id, c] of a.dossiers) {
+    const d = b.dossiers.get(id);
+    if (!d || d.conversations !== c.conversations || d.agents !== c.agents) return false;
+  }
+  return true;
+}
+
 /** Même règle que samePath (préfixe \\?\ de Windows, barres, casse), sans Tauri. */
 export function normChemin(p: string): string {
   return (p || "").replace(/^\\\\\?\\/, "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
