@@ -13,6 +13,7 @@ import {
   rememberModel,
 } from "./remoteItems";
 import "./agents.css";
+import { regrouper } from "../../lib/regroupement"; // 0.1.91 : fenêtre figée pendant les tours
 
 // remote — Conversations of a remote connection: sessions live on the
 // remote service (they keep running when the IDE closes). Transcript built
@@ -103,9 +104,17 @@ export function RemoteConversations({ connectionId, defaultWorkspace }: Props) {
     void agentsApi.call("sessions.attach", { sessionId: selectedId }, connectionId).catch(() => undefined);
   }, [selectedId, loadTree, connectionId]);
 
+  // 0.1.91 — texte en flux de la conversation affichée seulement (abonnement côté Rust).
+  useEffect(() => {
+    if (!selectedId) return;
+    void agentsApi.abonnerFlux(selectedId, true);
+    return () => void agentsApi.abonnerFlux(selectedId, false);
+  }, [selectedId]);
+
   useEffect(() => {
     let off: (() => void) | undefined;
     let disposed = false;
+    const relireListe = regrouper(() => void load()); // 0.1.91
     void agentsApi
       .onEvent((event) => {
         if ((event.connectionId ?? LOCAL_CONNECTION) !== connectionId) return;
@@ -113,7 +122,7 @@ export function RemoteConversations({ connectionId, defaultWorkspace }: Props) {
           setError("Connexion au service distant perdue.");
           return;
         }
-        if (event.event === "status") void load();
+        if (event.event === "status") relireListe(); // 0.1.91 : au plus une relecture par seconde
         const id = selectedRef.current;
         if (!id || event.sessionId !== id) return;
         if (event.event === "entry") {
@@ -143,6 +152,7 @@ export function RemoteConversations({ connectionId, defaultWorkspace }: Props) {
       .then((fn) => (disposed ? fn() : (off = fn)));
     return () => {
       disposed = true;
+      relireListe.annuler();
       off?.();
     };
   }, [connectionId, load, loadTree]);

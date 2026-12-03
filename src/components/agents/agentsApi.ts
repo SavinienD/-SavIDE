@@ -122,6 +122,10 @@ export const agentsApi = {
     call<SessionMeta>("sessions.get", { sessionId }, connection),
   onEvent: (handler: (event: DaemonEvent) => void): Promise<UnlistenFn> =>
     listen<DaemonEvent>("axe://daemon", (e) => handler(e.payload)),
+  // 0.1.91 — le texte en flux (`text_delta`…) d'une session n'arrive sur `axe://daemon` que
+  // tant qu'une vue l'affiche (abonnement compté côté Rust, flux_regroupe.rs).
+  abonnerFlux: (sessionId: string, actif: boolean): Promise<void> =>
+    invoke<void>("daemon_flux_abonner", { sessionId, actif }).catch(() => undefined),
 };
 
 // agents — external agents (CLI launched by the service, `.axecode/agents`).

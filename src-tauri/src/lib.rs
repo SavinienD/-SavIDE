@@ -169,6 +169,8 @@ pub(crate) const MAJ_AUTO: bool = true;
 mod viewers; // viewers
 mod editeur;
 mod workflow;
+mod flux_regroupe; // 0.1.91 : flux du service regroupé avant la page (fenêtre figée)
+mod zones_deplacement; // 0.1.91 : régions WebView2 de la barre du haut coupées (fenêtre figée)
 mod workspace;
 mod anti_rebond; // 0.1.90 : watcher de l'arbre avec anti-rebond (500 ms)
 mod dossiers; // dossiers renommés ou déplacés
@@ -358,6 +360,7 @@ pub fn run() {
         // chaque vue est surveillée (processus WebView2 mort, page figée).
         .on_page_load(|webview, _| {
             gardien_page::surveiller(webview);
+            zones_deplacement::couper(webview); // 0.1.91 : fenêtre figée pendant les tours
             voix::autoriser_micro(webview); // voix-rapide : micro sans invite WebView2
         })
         .on_window_event(|window, event| match event {
@@ -406,6 +409,7 @@ pub fn run() {
         .manage(agent_term::AgentTerms::default()) // v2-e12
         .invoke_handler(tauri::generate_handler![
             voice_dictation,
+            flux_regroupe::daemon_flux_abonner, // 0.1.91
             gardien_page::page_battement,
             gardien_page::page_journal,
             gardien_page::page_reprise_demandee,

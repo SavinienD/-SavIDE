@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { agentsApi, describeEntry, type JournalEntry, type JournalTree } from "./agentsApi";
 import "./agents.css";
+import { regrouper } from "../../lib/regroupement"; // 0.1.91
 
 type Props = {
   sessionId: string;
@@ -45,12 +46,14 @@ export function SessionTree({ sessionId, connectionId = "local", onClose }: Prop
   useEffect(() => {
     void load();
     let unlisten: (() => void) | undefined;
+    let fini = false;
+    const relire = regrouper(() => void load()); // 0.1.91 : au plus une relecture par seconde
     void agentsApi
       .onEvent((event) => {
-        if (event.sessionId === sessionId && (event.connectionId ?? "local") === connectionId && event.event === "entry") void load();
+        if (event.sessionId === sessionId && (event.connectionId ?? "local") === connectionId && event.event === "entry") relire();
       })
-      .then((fn) => (unlisten = fn));
-    return () => unlisten?.();
+      .then((fn) => (fini ? fn() : (unlisten = fn)));
+    return () => { fini = true; relire.annuler(); unlisten?.(); };
   }, [load, sessionId]);
 
   const visible = useMemo(

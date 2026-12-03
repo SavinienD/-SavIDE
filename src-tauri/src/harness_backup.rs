@@ -188,7 +188,7 @@ fn register_workspace(config: &mut HarnessBackupConfig, workspace_path: Option<&
 }
 
 #[tauri::command]
-pub(crate) fn harness_backup_get(workspace_path: Option<String>) -> HarnessBackupConfig {
+pub(crate) async fn harness_backup_get(workspace_path: Option<String>) -> HarnessBackupConfig {
     let mut config = load_config();
     let before = config.workspaces.len();
     register_workspace(&mut config, workspace_path.as_deref());
@@ -199,7 +199,7 @@ pub(crate) fn harness_backup_get(workspace_path: Option<String>) -> HarnessBacku
 }
 
 #[tauri::command]
-pub(crate) fn harness_backup_set(input: HarnessBackupInput) -> std::result::Result<HarnessBackupConfig, String> {
+pub(crate) async fn harness_backup_set(input: HarnessBackupInput) -> std::result::Result<HarnessBackupConfig, String> {
     let mut config = load_config();
     config.enabled = input.enabled;
     config.dir = input.dir.trim().to_string();

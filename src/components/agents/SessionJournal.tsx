@@ -6,6 +6,7 @@ import "./agents.css";
 import { getActiveConnection } from "../settings/connectionsApi"; // journal-espace
 import { chargerJournal, messageJournal } from "./journalAgent";
 import { erreurMoteurEnFrancais } from "../../lib/erreursMoteur";
+import { regrouper } from "../../lib/regroupement"; // 0.1.91
 
 type Props = {
   sessionId: string;
@@ -56,12 +57,17 @@ export function SessionJournal({ sessionId, connectionId = "local", title, onClo
     setTree(null);
     void load();
     let unlisten: (() => void) | undefined;
+    let fini = false;
+    // 0.1.91 : relecture du journal sur une nouvelle entrée ou un changement d'état seulement
+    // (jamais sur le texte en flux), au plus une par seconde.
+    const relire = regrouper(() => void load());
     void agentsApi
       .onEvent((event) => {
-        if (event.sessionId === sessionId && (event.connectionId ?? "local") === connectionId) void load();
+        if (event.event !== "entry" && event.event !== "status") return;
+        if (event.sessionId === sessionId && (event.connectionId ?? "local") === connectionId) relire();
       })
-      .then((fn) => (unlisten = fn));
-    return () => unlisten?.();
+      .then((fn) => (fini ? fn() : (unlisten = fn)));
+    return () => { fini = true; relire.annuler(); unlisten?.(); };
   }, [load, sessionId, connectionId]);
 
   /** Entries from the root to the current leaf (falls back to every entry). */

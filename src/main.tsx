@@ -20,6 +20,9 @@ import { api } from "./lib/ipc";
 import { noterLancement, versionAppli } from "./lib/versionAppli"; // apropos
 import { ErrorBoundary, verrouillerRacine } from "./components/ErrorBoundary"; // robustesse
 import { AvisAffichageRelance } from "./components/AvisAffichageRelance";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { brancherDeplacement } from "./lib/deplacementFenetre"; // 0.1.91 : fenêtre figée pendant les tours
+import { estWindows } from "./lib/plateforme";
 
 // Suppress the native WebKit context menu everywhere except inside text
 // inputs and while text is selected (where the OS-level copy/paste menu is
@@ -83,6 +86,9 @@ window.addEventListener("auxclick", openAnchorExternally);
 initTheme(); // theme
 initTextScale(); // zoom
 bridgeProviderEvents(); // providers
+// 0.1.91 — Windows : la barre du haut se déplace sans les régions WebView2 (-webkit-app-region),
+// qui gelaient le fil de l'interface pendant les tours (src-tauri/src/zones_deplacement.rs).
+if (estWindows() && "__TAURI_INTERNALS__" in window) brancherDeplacement(document, () => getCurrentWindow());
 verrouillerRacine(); // robustesse
 
 ReactDOM.createRoot(document.getElementById("root")!).render(

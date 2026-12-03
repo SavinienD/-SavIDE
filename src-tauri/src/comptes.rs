@@ -179,7 +179,7 @@ pub(crate) fn ranger_nouveau_compte(dossier: &Path, base: &str, rang: &str) -> S
 }
 
 #[tauri::command]
-pub(crate) fn list_provider_accounts() -> Vec<CompteConnecte> {
+pub(crate) async fn list_provider_accounts() -> Vec<CompteConnecte> {
     dossier().map(|d| comptes_dans(&d)).unwrap_or_default()
 }
 
@@ -199,7 +199,7 @@ pub(crate) async fn disconnect_provider_account(
     if let Ok(mut r) = state.providers.lock() {
         r.remove(&provider_id);
     }
-    Ok(list_provider_accounts())
+    Ok(list_provider_accounts().await)
 }
 
 #[cfg(test)]

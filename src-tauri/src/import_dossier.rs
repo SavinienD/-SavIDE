@@ -30,7 +30,12 @@ fn parcourir(racine: &Path, d: &Path, out: &mut Vec<FichierLocal>, ignores: &mut
 }
 
 #[tauri::command]
-pub(crate) fn local_folder_files(dir: String) -> Result<serde_json::Value, String> {
+pub(crate) async fn local_folder_files(dir: String) -> Result<serde_json::Value, String> {
+    // 0.1.91 : hors du fil de l'interface (disque), voir zones_deplacement.rs / flux_regroupe.rs.
+    tauri::async_runtime::spawn_blocking(move || local_folder_files_bloquant(dir)).await.map_err(|e| e.to_string())?
+}
+
+fn local_folder_files_bloquant(dir: String) -> Result<serde_json::Value, String> {
     let racine = Path::new(&dir);
     if !racine.is_dir() { return Err(format!("{dir} n'est pas un dossier")); }
     let (mut out, mut ignores) = (Vec::new(), 0usize);

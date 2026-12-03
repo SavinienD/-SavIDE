@@ -247,7 +247,7 @@ fn rendu_termine<R: Runtime>(app: &AppHandle<R>, label: &str, moteur: &str, rais
 }
 
 #[tauri::command]
-pub(crate) fn page_battement(app: AppHandle, window: Window, tas_mo: Option<f64>, noeuds: Option<u64>) {
+pub(crate) async fn page_battement(app: AppHandle, window: Window, tas_mo: Option<f64>, noeuds: Option<u64>) {
     let ecrire = avec_etat(window.label(), |e| battement(e, Instant::now()));
     if ecrire {
         // WebKit (macOS, Linux) ne donne pas la taille du tas JS : seuls les nœuds sont comptés.
@@ -261,14 +261,14 @@ pub(crate) fn page_battement(app: AppHandle, window: Window, tas_mo: Option<f64>
 }
 
 #[tauri::command]
-pub(crate) fn page_journal(app: AppHandle, window: Window, texte: String) {
+pub(crate) async fn page_journal(app: AppHandle, window: Window, texte: String) {
     let texte: String = texte.chars().take(2000).collect();
     journaliser(&app, &format!("[{}] {texte}", window.label()));
 }
 
 /// Au démarrage de l'interface : vrai une seule fois après un rechargement fait par le gardien.
 #[tauri::command]
-pub(crate) fn page_reprise_demandee(app: AppHandle, window: Window) -> bool {
+pub(crate) async fn page_reprise_demandee(app: AppHandle, window: Window) -> bool {
     let reprise = avec_etat(window.label(), |e| std::mem::take(&mut e.reprise_demandee));
     if reprise {
         // Preuve que la page rechargée a bien redémarré (l'interface demande la reprise au démarrage).

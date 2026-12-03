@@ -448,14 +448,14 @@ pub(crate) struct SaveProviderSettingsInput {
 }
 
 #[tauri::command]
-pub(crate) fn provider_settings_get(
+pub(crate) async fn provider_settings_get(
     state: State<'_, DesktopState>,
 ) -> std::result::Result<ProviderSettingsView, String> {
     settings_view(&state)
 }
 
 #[tauri::command]
-pub(crate) fn provider_settings_save(
+pub(crate) async fn provider_settings_save(
     app: AppHandle,
     state: State<'_, DesktopState>,
     input: SaveProviderSettingsInput,
@@ -644,7 +644,7 @@ pub(crate) struct SetModelOverrideInput {
 }
 
 #[tauri::command]
-pub(crate) fn provider_set_model_override(
+pub(crate) async fn provider_set_model_override(
     app: AppHandle,
     state: State<'_, DesktopState>,
     input: SetModelOverrideInput,

@@ -10,6 +10,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "../../lib/ipc";
 import type { ActiveTurnsChangedPayload } from "../../types";
 import { majSessionsEnCours, sessionsEnCours } from "../../lib/toursActifs";
+import { regrouper } from "../../lib/regroupement"; // 0.1.91
 import { archive, compter, dansLeDossier, statutsEffectifs } from "./agentsStatut";
 // Vue « Tableau », portée « ce dossier / tous les dossiers », ouverture partout.
 import { AgentsTableau } from "./AgentsTableau";
@@ -142,16 +143,21 @@ export function AgentsView({ workspacePath, onOpenConversation, onOpenFreeConver
   useEffect(() => {
     void load();
     let unlisten: (() => void) | undefined;
+    let fini = false;
+    const relire = regrouper(() => void load()); // 0.1.91 : au plus une relecture par seconde
     void agentsApi
       .onEvent((event) => {
+        if (event.event !== "status" && event.event !== "daemon") return; // 0.1.91 : jamais sur le flux
         // l'événement compte tout de suite, sans attendre la relecture de la liste.
         if (!event.connectionId && event.event === "daemon") setEnCoursService(new Map());
         else setEnCoursService((avant) => majSessionsEnCours(avant, event) ?? avant);
-        if (event.event === "status" || event.event === "daemon") void load();
+        relire();
       })
-      .then((fn) => (unlisten = fn));
+      .then((fn) => (fini ? fn() : (unlisten = fn)));
     const timer = window.setInterval(() => void load(), 10_000);
     return () => {
+      fini = true;
+      relire.annuler();
       unlisten?.();
       window.clearInterval(timer);
     };

@@ -12,7 +12,7 @@ fn data_dir() -> std::result::Result<PathBuf, String> {
 }
 
 #[tauri::command]
-pub(crate) fn repl_settings_get() -> std::result::Result<ReplSettings, String> {
+pub(crate) async fn repl_settings_get() -> std::result::Result<ReplSettings, String> {
     Ok(ReplSettings::load(&data_dir()?))
 }
 
@@ -22,7 +22,7 @@ pub(crate) struct ReplSettingsSaveInput {
 }
 
 #[tauri::command]
-pub(crate) fn repl_settings_save(input: ReplSettingsSaveInput) -> std::result::Result<ReplSettings, String> {
+pub(crate) async fn repl_settings_save(input: ReplSettingsSaveInput) -> std::result::Result<ReplSettings, String> {
     let dir = data_dir()?;
     input.settings.save(&dir).map_err(|e| e.to_string())?;
     Ok(ReplSettings::load(&dir))

@@ -5,7 +5,12 @@ use std::collections::BTreeMap;
 use std::time::UNIX_EPOCH;
 
 #[tauri::command]
-pub(crate) fn shared_skills_fingerprints(dir: String) -> Result<BTreeMap<String, String>, String> {
+pub(crate) async fn shared_skills_fingerprints(dir: String) -> Result<BTreeMap<String, String>, String> {
+    // 0.1.91 : hors du fil de l'interface (disque), voir zones_deplacement.rs / flux_regroupe.rs.
+    tauri::async_runtime::spawn_blocking(move || shared_skills_fingerprints_bloquant(dir)).await.map_err(|e| e.to_string())?
+}
+
+fn shared_skills_fingerprints_bloquant(dir: String) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
     let entries = std::fs::read_dir(&dir).map_err(|e| format!("{dir}: {e}"))?;
     for entry in entries.flatten() {

@@ -125,6 +125,7 @@ import { agentsApi } from "../agents/agentsApi"; // sub-n
 import { JaugeContexte } from "./JaugeContexte"; // jauge du contexte et minuteur du cache
 import { BandeauReprise } from "../../axe/reprise/BandeauReprise"; // reprise après une limite d'abonnement
 import { estWindows, formaterTexte, modPrincipal } from "../../lib/plateforme";
+import { changeLesSessions, regrouper } from "../../lib/regroupement"; // 0.1.91 : fenêtre figée pendant les tours
 
 type Attachment = {
   path: string;
@@ -559,10 +560,14 @@ export function ChatPane({
     };
     void charger();
     rechargerAgentsRef.current = () => void charger();
+    // 0.1.91 : relecture seulement quand une session change d'état (jamais sur le texte en flux),
+    // et au plus une par seconde (avant : un appel `daemon_sessions` par événement du service).
+    const relire = regrouper(() => void charger());
     let unlisten: (() => void) | undefined;
-    void agentsApi.onEvent(() => void charger()).then((fn) => (unlisten = fn));
+    let fini = false;
+    void agentsApi.onEvent((ev) => { if (changeLesSessions(ev)) relire(); }).then((fn) => (fini ? fn() : (unlisten = fn)));
     const timer = window.setInterval(() => void charger(), 10_000);
-    return () => { vivant = false; unlisten?.(); window.clearInterval(timer); };
+    return () => { vivant = false; fini = true; relire.annuler(); unlisten?.(); window.clearInterval(timer); };
   }, [conversationId]);
   // sub-n end
   // e17b — brouillons partagés entre toutes les instances de ChatPane : détacher ou

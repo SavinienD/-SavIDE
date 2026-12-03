@@ -45,7 +45,7 @@ pub(super) fn provider_from_registry(
 }
 
 #[tauri::command]
-pub(super) fn list_configured_model_providers(
+pub(super) async fn list_configured_model_providers(
     state: State<'_, DesktopState>,
 ) -> std::result::Result<Vec<String>, String> {
     let mut providers = state
@@ -1520,7 +1520,7 @@ pub(super) async fn disconnect_openrouter_provider(
 }
 
 #[tauri::command]
-pub(super) fn list_openrouter_models(
+pub(super) async fn list_openrouter_models(
     state: State<'_, DesktopState>,
 ) -> std::result::Result<Vec<OpenRouterModelRecord>, String> {
     state
@@ -1567,7 +1567,7 @@ pub(super) async fn search_openrouter_models(
 }
 
 #[tauri::command]
-pub(super) fn add_openrouter_model(
+pub(super) async fn add_openrouter_model(
     state: State<'_, DesktopState>,
     input: AddOpenRouterModelInput,
 ) -> std::result::Result<Vec<OpenRouterModelRecord>, String> {
@@ -1590,7 +1590,7 @@ pub(super) fn add_openrouter_model(
 }
 
 #[tauri::command]
-pub(super) fn remove_openrouter_model(
+pub(super) async fn remove_openrouter_model(
     state: State<'_, DesktopState>,
     input: RemoveOpenRouterModelInput,
 ) -> std::result::Result<Vec<OpenRouterModelRecord>, String> {

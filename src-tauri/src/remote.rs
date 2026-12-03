@@ -768,9 +768,11 @@ impl RemoteRuntime {
             }
             RemotePhoneCommand::ListModels => {
                 let providers = providers::list_configured_model_providers(state)
+                    .await
                     .map_err(|err| anyhow::anyhow!(err))?;
                 let openrouter_models = if providers.iter().any(|p| p == "openrouter") {
                     providers::list_openrouter_models(app.state::<DesktopState>())
+                        .await
                         .map_err(|err| anyhow::anyhow!(err))?
                 } else {
                     Vec::new()

@@ -161,7 +161,7 @@ pub(crate) fn fenetre_detruite(fenetre: &str) {
 /// L'interface du dossier `espace` est montée dans cette fenêtre (l'agent de ce dossier
 /// pilotera ce navigateur-là).
 #[tauri::command]
-pub(crate) fn navigateur_enregistrer(window: Window, espace: String) -> EtatPage {
+pub(crate) async fn navigateur_enregistrer(window: Window, espace: String) -> EtatPage {
     etat::noter_espace(window.label(), &espace);
     etat::lire(window.label())
 }
@@ -244,7 +244,7 @@ pub(crate) async fn navigateur_fermer(app: AppHandle, window: Window) -> Result<
 }
 
 #[tauri::command]
-pub(crate) fn navigateur_etat(window: Window) -> EtatPage {
+pub(crate) async fn navigateur_etat(window: Window) -> EtatPage {
     etat::lire(window.label())
 }
 

@@ -179,7 +179,7 @@ async fn connect(app: &AppHandle) -> std::result::Result<DaemonClient, String> {
         return Ok(client.clone());
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<DaemonEvent>();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<DaemonEvent>();
     let client = axecode_daemon::ensure_daemon(&data_dir()?, &exe, &[DAEMON_FLAG], Some(tx)).await?;
     let _ = client
         .call("hello", json!({"client": format!("ide:{}", std::process::id())}))
@@ -187,12 +187,14 @@ async fn connect(app: &AppHandle) -> std::result::Result<DaemonClient, String> {
     let _ = client.call("sessions.attach", json!({"sessionId": "*"})).await;
     let app_events = app.clone();
     let source = format!("local:{}", next_source_id());
-    tokio::spawn(async move {
-        while let Some(event) = rx.recv().await {
-            bridge_event(&app_events, &event, &source);
-            let _ = app_events.emit(DAEMON_EVENT, &event);
+    // 0.1.91 : morceaux en flux regroupés (au plus 1 envoi / 80 ms / session) ; la page ne
+    // reçoit les morceaux que des sessions qu'elle affiche (fenêtre figée pendant les tours).
+    tokio::spawn(crate::flux_regroupe::relayer(rx, move |event| {
+        bridge_event(&app_events, event, &source);
+        if crate::flux_regroupe::pour_la_page(event) {
+            let _ = app_events.emit(DAEMON_EVENT, event);
         }
-    });
+    }));
     *slot = Some(client.clone());
     Ok(client)
 }

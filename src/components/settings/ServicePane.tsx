@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "./repl.css";
+import { regrouper } from "../../lib/regroupement"; // 0.1.91
 import { connectionArg, LOCAL_CONNECTION, useActiveConnection } from "./connectionsApi"; // remote
 
 // daemon — Settings > Service: state of the background service that owns
@@ -79,10 +80,12 @@ export function ServicePane() {
   useEffect(() => {
     void refresh();
     const timer = window.setInterval(() => void refresh(), 5000);
+    const relire = regrouper(() => void refresh()); // 0.1.91 : au plus une relecture par seconde
     const unlisten = listen<{ event: string }>("axe://daemon", (event) => {
-      if (event.payload.event === "status" || event.payload.event === "daemon") void refresh();
+      if (event.payload.event === "status" || event.payload.event === "daemon") relire();
     });
     return () => {
+      relire.annuler();
       window.clearInterval(timer);
       void unlisten.then((fn) => fn());
     };

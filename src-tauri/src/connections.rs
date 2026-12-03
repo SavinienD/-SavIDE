@@ -368,18 +368,25 @@ async fn open(
     };
     let auth = authorization(connection);
     let events = if forward_events {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<axecode_daemon::protocol::Event>();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<axecode_daemon::protocol::Event>();
         let app = app.clone();
         let connection_id = connection.id.clone();
         let source = format!("{}:{}", connection.id, crate::daemon_client::next_source_id());
         tokio::spawn(async move {
-            while let Some(event) = rx.recv().await {
+            // 0.1.91 : morceaux en flux regroupés, envoyés à la page seulement pour les
+            // sessions affichées (voir flux_regroupe.rs).
+            let app_relais = app.clone();
+            let connexion = connection_id.clone();
+            crate::flux_regroupe::relayer(rx, move |event| {
                 // un-seul-espace - les evenements du daemon distant alimentent le chat.
-                crate::daemon_client::bridge_event(&app, &event, &source);
-                let mut payload = serde_json::to_value(&event).unwrap_or_default();
-                payload["connectionId"] = json!(connection_id);
-                let _ = app.emit(crate::daemon_client::DAEMON_EVENT, payload);
-            }
+                crate::daemon_client::bridge_event(&app_relais, event, &source);
+                if crate::flux_regroupe::pour_la_page(event) {
+                    let mut payload = serde_json::to_value(event).unwrap_or_default();
+                    payload["connectionId"] = json!(connexion);
+                    let _ = app_relais.emit(crate::daemon_client::DAEMON_EVENT, payload);
+                }
+            })
+            .await;
             let _ = app.emit(
                 crate::daemon_client::DAEMON_EVENT,
                 json!({"event": "connection", "connectionId": connection_id, "data": {"state": "closed"}}),

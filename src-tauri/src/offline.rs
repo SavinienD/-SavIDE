@@ -440,7 +440,12 @@ pub(crate) struct OfflineResolveInput {
 }
 
 #[tauri::command]
-pub(crate) fn offline_status(input: OfflineWorkspaceInput) -> std::result::Result<Value, String> {
+pub(crate) async fn offline_status(input: OfflineWorkspaceInput) -> std::result::Result<Value, String> {
+    // 0.1.91 : hors du fil de l'interface (disque), voir zones_deplacement.rs / flux_regroupe.rs.
+    tauri::async_runtime::spawn_blocking(move || offline_status_bloquant(input)).await.map_err(|e| e.to_string())?
+}
+
+fn offline_status_bloquant(input: OfflineWorkspaceInput) -> std::result::Result<Value, String> {
     let (connection, root) = open_mirror(&input.workspace_path)?;
     let base = load_base(&root);
     let journal = load_journal(&root);
@@ -549,7 +554,12 @@ pub(crate) async fn offline_prepare(
 
 /// Liste le miroir (jamais le réseau) sous la forme des entrées de l'IDE.
 #[tauri::command]
-pub(crate) fn offline_list(input: OfflineListInput) -> std::result::Result<Value, String> {
+pub(crate) async fn offline_list(input: OfflineListInput) -> std::result::Result<Value, String> {
+    // 0.1.91 : hors du fil de l'interface (disque), voir zones_deplacement.rs / flux_regroupe.rs.
+    tauri::async_runtime::spawn_blocking(move || offline_list_bloquant(input)).await.map_err(|e| e.to_string())?
+}
+
+fn offline_list_bloquant(input: OfflineListInput) -> std::result::Result<Value, String> {
     let (_connection, root) = open_mirror(&input.workspace_path)?;
     let files_dir = mirror_files(&root);
     let rel = input.relative_path.unwrap_or_default();
@@ -577,7 +587,12 @@ pub(crate) fn offline_list(input: OfflineListInput) -> std::result::Result<Value
 }
 
 #[tauri::command]
-pub(crate) fn offline_read(input: OfflinePathInput) -> std::result::Result<Value, String> {
+pub(crate) async fn offline_read(input: OfflinePathInput) -> std::result::Result<Value, String> {
+    // 0.1.91 : hors du fil de l'interface (disque), voir zones_deplacement.rs / flux_regroupe.rs.
+    tauri::async_runtime::spawn_blocking(move || offline_read_bloquant(input)).await.map_err(|e| e.to_string())?
+}
+
+fn offline_read_bloquant(input: OfflinePathInput) -> std::result::Result<Value, String> {
     let (_connection, root) = open_mirror(&input.workspace_path)?;
     let rel = clean_rel(&input.path)?;
     let bytes = fs::read(mirror_path(&root, &rel)?)
@@ -588,7 +603,12 @@ pub(crate) fn offline_read(input: OfflinePathInput) -> std::result::Result<Value
 }
 
 #[tauri::command]
-pub(crate) fn offline_write(input: OfflineWriteInput) -> std::result::Result<Value, String> {
+pub(crate) async fn offline_write(input: OfflineWriteInput) -> std::result::Result<Value, String> {
+    // 0.1.91 : hors du fil de l'interface (disque), voir zones_deplacement.rs / flux_regroupe.rs.
+    tauri::async_runtime::spawn_blocking(move || offline_write_bloquant(input)).await.map_err(|e| e.to_string())?
+}
+
+fn offline_write_bloquant(input: OfflineWriteInput) -> std::result::Result<Value, String> {
     let (_connection, root) = open_mirror(&input.workspace_path)?;
     let rel = clean_rel(&input.path)?;
     write_atomic(&mirror_path(&root, &rel)?, input.content.as_bytes())?;
@@ -607,7 +627,12 @@ pub(crate) fn offline_write(input: OfflineWriteInput) -> std::result::Result<Val
 }
 
 #[tauri::command]
-pub(crate) fn offline_create_file(input: OfflinePathInput) -> std::result::Result<Value, String> {
+pub(crate) async fn offline_create_file(input: OfflinePathInput) -> std::result::Result<Value, String> {
+    // 0.1.91 : hors du fil de l'interface (disque), voir zones_deplacement.rs / flux_regroupe.rs.
+    tauri::async_runtime::spawn_blocking(move || offline_create_file_bloquant(input)).await.map_err(|e| e.to_string())?
+}
+
+fn offline_create_file_bloquant(input: OfflinePathInput) -> std::result::Result<Value, String> {
     let (_connection, root) = open_mirror(&input.workspace_path)?;
     let rel = clean_rel(&input.path)?;
     let dest = mirror_path(&root, &rel)?;
@@ -629,7 +654,12 @@ pub(crate) fn offline_create_file(input: OfflinePathInput) -> std::result::Resul
 }
 
 #[tauri::command]
-pub(crate) fn offline_create_dir(input: OfflinePathInput) -> std::result::Result<Value, String> {
+pub(crate) async fn offline_create_dir(input: OfflinePathInput) -> std::result::Result<Value, String> {
+    // 0.1.91 : hors du fil de l'interface (disque), voir zones_deplacement.rs / flux_regroupe.rs.
+    tauri::async_runtime::spawn_blocking(move || offline_create_dir_bloquant(input)).await.map_err(|e| e.to_string())?
+}
+
+fn offline_create_dir_bloquant(input: OfflinePathInput) -> std::result::Result<Value, String> {
     let (_connection, root) = open_mirror(&input.workspace_path)?;
     let rel = clean_rel(&input.path)?;
     fs::create_dir_all(mirror_path(&root, &rel)?).map_err(|e| e.to_string())?;
@@ -647,7 +677,12 @@ pub(crate) fn offline_create_dir(input: OfflinePathInput) -> std::result::Result
 }
 
 #[tauri::command]
-pub(crate) fn offline_delete(input: OfflinePathInput) -> std::result::Result<Value, String> {
+pub(crate) async fn offline_delete(input: OfflinePathInput) -> std::result::Result<Value, String> {
+    // 0.1.91 : hors du fil de l'interface (disque), voir zones_deplacement.rs / flux_regroupe.rs.
+    tauri::async_runtime::spawn_blocking(move || offline_delete_bloquant(input)).await.map_err(|e| e.to_string())?
+}
+
+fn offline_delete_bloquant(input: OfflinePathInput) -> std::result::Result<Value, String> {
     let (_connection, root) = open_mirror(&input.workspace_path)?;
     let rel = clean_rel(&input.path)?;
     let dest = mirror_path(&root, &rel)?;
@@ -672,7 +707,12 @@ pub(crate) fn offline_delete(input: OfflinePathInput) -> std::result::Result<Val
 }
 
 #[tauri::command]
-pub(crate) fn offline_rename(input: OfflineRenameInput) -> std::result::Result<Value, String> {
+pub(crate) async fn offline_rename(input: OfflineRenameInput) -> std::result::Result<Value, String> {
+    // 0.1.91 : hors du fil de l'interface (disque), voir zones_deplacement.rs / flux_regroupe.rs.
+    tauri::async_runtime::spawn_blocking(move || offline_rename_bloquant(input)).await.map_err(|e| e.to_string())?
+}
+
+fn offline_rename_bloquant(input: OfflineRenameInput) -> std::result::Result<Value, String> {
     let (_connection, root) = open_mirror(&input.workspace_path)?;
     let from = clean_rel(&input.from)?;
     let to = clean_rel(&input.to)?;
@@ -705,7 +745,12 @@ pub(crate) fn offline_rename(input: OfflineRenameInput) -> std::result::Result<V
 }
 
 #[tauri::command]
-pub(crate) fn offline_journal(input: OfflineWorkspaceInput) -> std::result::Result<Value, String> {
+pub(crate) async fn offline_journal(input: OfflineWorkspaceInput) -> std::result::Result<Value, String> {
+    // 0.1.91 : hors du fil de l'interface (disque), voir zones_deplacement.rs / flux_regroupe.rs.
+    tauri::async_runtime::spawn_blocking(move || offline_journal_bloquant(input)).await.map_err(|e| e.to_string())?
+}
+
+fn offline_journal_bloquant(input: OfflineWorkspaceInput) -> std::result::Result<Value, String> {
     let (_connection, root) = open_mirror(&input.workspace_path)?;
     serde_json::to_value(load_journal(&root).ops).map_err(|e| e.to_string())
 }
@@ -720,7 +765,12 @@ fn forget_root(root: &Path) -> std::result::Result<bool, String> {
 }
 
 #[tauri::command]
-pub(crate) fn offline_forget(input: OfflineWorkspaceInput) -> std::result::Result<Value, String> {
+pub(crate) async fn offline_forget(input: OfflineWorkspaceInput) -> std::result::Result<Value, String> {
+    // 0.1.91 : hors du fil de l'interface (disque), voir zones_deplacement.rs / flux_regroupe.rs.
+    tauri::async_runtime::spawn_blocking(move || offline_forget_bloquant(input)).await.map_err(|e| e.to_string())?
+}
+
+fn offline_forget_bloquant(input: OfflineWorkspaceInput) -> std::result::Result<Value, String> {
     let (_connection, root) = open_mirror(&input.workspace_path)?;
     Ok(json!({"removed": forget_root(&root)?}))
 }
