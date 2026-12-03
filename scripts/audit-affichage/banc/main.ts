@@ -35,5 +35,39 @@ try {
   /* stockage indisponible : la scene reste utilisable */
 }
 installerSimulation(scene);
+// 0.1.90 — capture sans pilote (firefox --headless --screenshot) : « attenteChargementMs » retarde
+// l'événement load par une image servie lentement (/__attente?ms=…, serveur de la capture).
+if (typeof scene.attenteChargementMs === "number") {
+  const img = document.createElement("img");
+  img.src = `/__attente?ms=${scene.attenteChargementMs}`;
+  img.style.display = "none";
+  document.body.appendChild(img);
+}
 // src/ du dépôt, ou d'une autre version (lanceur --source) : alias de vite.config.mjs.
 await import("@axecode-src/main.tsx");
+// 0.1.90 — « clicLienFichier » : clic sur ce lien de fichier du chat dès qu'il est affiché
+// (fichier ouvert puis révélé dans l'arbre), sans pilote de navigateur.
+if (typeof scene.clicLienFichier === "string") {
+  const cible = scene.clicLienFichier;
+  const debut = Date.now();
+  let accueilQuitte = false;
+  const essai = () => {
+    // Sans pilote : l'accueil ouvre l'espace du banc (dossier récent « axecode »), comme lancer.mjs.
+    if (!accueilQuitte && document.querySelector(".welcome") && !document.querySelector(".workspace")) {
+      const b = [...document.querySelectorAll<HTMLElement>("button.welcome__recent")].find((x) => (x.textContent ?? "").includes("axecode"));
+      if (b) {
+        accueilQuitte = true;
+        b.click();
+      }
+    }
+    const liens = [...document.querySelectorAll<HTMLElement>(".md .chat-file-link")];
+    const el = liens.find((x) => (x.textContent ?? "").trim() === cible) ?? (Date.now() - debut > 8000 ? liens[liens.length - 1] : undefined);
+    if (el) {
+      el.scrollIntoView({ block: "center" });
+      el.click();
+      return;
+    }
+    if (Date.now() - debut < 15000) window.setTimeout(essai, 200);
+  };
+  essai();
+}

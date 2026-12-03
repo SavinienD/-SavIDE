@@ -978,6 +978,12 @@ export const SCENES = [
     temoins: ["valeur:relance le banc à 800 px"] },
   // Clic droit sur un chemin de fichier du chat (milieu d'une longue conversation) :
   // menu, puis « Afficher dans l'explorateur » (dossiers dépliés, fichier choisi) et les deux copies.
+  // 0.1.90 — clic gauche sur un chemin du chat : fichier ouvert, volet de gauche affiché (même réduit),
+  // dossiers parents dépliés, fichier surligné (actif + sélectionné) et visible dans l'arbre.
+  { id: "volet-revele", sim: { liensHistorique: true, clicLienFichier: "src/banc/etape-5.ts" }, stockage: () => colonnes([ids(1)]),
+    clics: [".tree-row[data-entry-path='src/banc/etape-5.ts'][data-active='true']"],
+    temoins: ["sel:.main[data-gauche-reduit='false']", "sel:.tree-row[data-entry-path='src/banc'][data-kind='directory']",
+      "sel:.tree-row[data-entry-path='src/banc/etape-5.ts'][data-active='true'][data-selected='true']", "sel:.sidebar .conv-list"] },
   { id: "chemin-chat-menu", sim: { liensHistorique: true }, stockage: () => colonnes([ids(1)]), cheminChat: {},
     temoins: ["clic:.chat-path-menu .tree-menu__item"] },
   { id: "chemin-chat-explorateur", sim: { liensHistorique: true }, stockage: () => colonnes([ids(1)]), cheminChat: { menu: "Afficher dans l'explorateur" },
