@@ -238,6 +238,8 @@ jobs:
 
   publier:
     needs: [windows, linux, macos]
+    # Windows suffit pour publier : macOS et Linux sont ajoutés s'ils ont réussi.
+    if: ${{ always() && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       # Notes de mise à jour (fenêtre « Mise à jour disponible » et corps de la release) : NOTES-MAJ.md du dépôt.
@@ -263,7 +265,7 @@ jobs:
           set -euo pipefail
           mkdir -p pub
           find art -type f ! -name 'updater-*.txt' -exec cp {} pub/ \;
-          cat art/*/updater-*.txt > plateformes.txt
+          cat art/*/updater-*.txt > plateformes.txt || true
           cat plateformes.txt
           python3 - <<'EOF'
           import json, os, datetime
@@ -275,8 +277,7 @@ jobs:
               plat, nom = ligne.split()
               sig = open(f"pub/{nom}.sig", encoding="utf-8").read().strip()
               plats[plat] = {"signature": sig, "url": f"https://github.com/{repo}/releases/download/{tag}/{nom}"}
-          attendu = {"windows-x86_64", "linux-x86_64", "darwin-x86_64", "darwin-aarch64"}
-          assert set(plats) == attendu, f"plateformes : {sorted(plats)}"
+          assert "windows-x86_64" in plats, f"plateformes : {sorted(plats)}"
           notes = open("notes.md", encoding="utf-8").read().strip()
           assert notes, "notes vides"
           doc = {"version": tag.lstrip("v"), "notes": notes,
