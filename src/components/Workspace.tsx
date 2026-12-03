@@ -122,7 +122,7 @@ import { SkillSync, type Empreintes } from "../axe/SkillSync"; // e4
 import { QuotaIndicator } from "../axe/QuotaIndicator"; // providers
 import { BarreDossiers } from "./BarreDossiers";
 import { WindowControls, isWindowsPlatform } from "./WindowControls";
-import { chatPathToRelative, cleanChatFilePath, stripVerbatimPath } from "../lib/cheminsChat";
+import { chatPathToRelative, cleanChatFilePath, resoudreCheminChat, stripVerbatimPath } from "../lib/cheminsChat"; // 0.1.90
 import type {
   ActiveTurnSummary,
   ActiveTurnsChangedPayload,
@@ -184,6 +184,8 @@ const MAX_TERMINAL_RATIO = 0.92;
 const TERMINAL_OPEN_EVENT = "terminal-open-requested";
 const CLOSE_ACTIVE_TAB_EVENT = "editor-close-active-tab-requested";
 const SEND_BUSY_RETRY_DELAYS_MS = [160, 320, 640, 1000, 1400];
+/** 0.1.90 : délai minimal entre deux relectures de l'arbre des fichiers (rafales d'événements). */
+const ARBRE_ANTI_REBOND_MS = 500;
 const COMPACTION_CONTINUATION_PROMPT =
   "Continue from the compacted context. Do not repeat completed work. Pick up exactly where you left off and proceed with the next useful step.";
 const GOAL_COMPACTION_CONTINUATION_PROMPT =
@@ -924,16 +926,20 @@ export function Workspace({
     tabsRef.current = tabs;
   }, [tabs]);
 
+  // 0.1.90 : l'arbre est relu sur événement (fichier écrit par un outil ou vu par le watcher
+  // Rust, fin d'un tour, retour sur la fenêtre, bouton « Rafraîchir »), jamais en boucle.
   const refreshFileTree = useCallback(() => {
     setFileTreeRefreshToken((value) => value + 1);
   }, []);
 
+  // Anti-rebond : une rafale d'événements (un agent qui écrit 50 fichiers) = une relecture,
+  // au plus une toutes les ARBRE_ANTI_REBOND_MS.
   const refreshFileTreeSoon = useCallback(() => {
     if (fileTreeRefreshTimerRef.current !== null) return;
     fileTreeRefreshTimerRef.current = window.setTimeout(() => {
       fileTreeRefreshTimerRef.current = null;
       refreshFileTree();
-    }, 120);
+    }, ARBRE_ANTI_REBOND_MS);
   }, [refreshFileTree]);
 
   useEffect(() => {
@@ -1060,13 +1066,12 @@ export function Workspace({
     };
   }, [workspacePath]);
 
-  const hasStreamingConversation = streamingConversationIds.size > 0;
-  useEffect(() => {
-    if (!hasStreamingConversation) return;
-    const interval = window.setInterval(refreshFileTreeSoon, 1000);
-    return () => window.clearInterval(interval);
-  }, [hasStreamingConversation, refreshFileTreeSoon]);
+  // 0.1.90 : plus de relecture de l'arbre chaque seconde pendant un tour (cause de lenteur) ;
+  // la fin du tour relit l'arbre (gestionnaire « turn_finished » plus bas).
 
+  // 0.1.90 : tout fichier de l'espace ouvert (lien du chat, palette, onglet, arbre) est révélé
+  // dans l'arbre : volet de gauche affiché, dossiers parents dépliés, ligne surlignée et visible.
+  const revelerFichierRef = useRef<(relativePath: string) => void>(() => {});
   const openFile = useCallback(
     async (
       entry: WorkspaceEntry,
@@ -1089,6 +1094,7 @@ export function Workspace({
         setSettingsActive(false);
         setRemoteActive(false);
         queueReveal();
+        revelerFichierRef.current(entry.relativePath);
         return true;
       }
       try {
@@ -1116,6 +1122,7 @@ export function Workspace({
           return next;
         });
         queueReveal();
+        revelerFichierRef.current(entry.relativePath);
         return true;
       } catch (err) {
         console.error(err);
@@ -1319,21 +1326,32 @@ export function Workspace({
   const openChatFile = useCallback(
     (rawPath: string) => {
       void (async () => {
-        const relativePath = chatPathToRelative(rawPath, workspacePath);
-        if (relativePath) {
-          const opened = await openFile({
-            name: basename(relativePath),
-            relativePath,
-            absolutePath: `${workspacePath}/${relativePath}`,
-            kind: "file",
-            hasChildren: false,
-          });
+        // 0.1.90 : toute forme de chemin (relatif, ./ ../, absolu Windows/Unix, ~/, file://),
+        // avec la ligne citée (« :12 », « #L12 ») : l'éditeur s'y place.
+        const cible = resoudreCheminChat(rawPath, workspacePath);
+        if (!cible) return;
+        const position =
+          cible.ligne !== null
+            ? { lineNumber: cible.ligne, columnStart: cible.colonne, columnEnd: cible.colonne }
+            : undefined;
+        if (cible.genre === "espace") {
+          const relativePath = cible.relatif;
+          const opened = await openFile(
+            {
+              name: basename(relativePath),
+              relativePath,
+              absolutePath: `${workspacePath}/${relativePath}`,
+              kind: "file",
+              hasChildren: false,
+            },
+            position ? { ...position, query: "" } : undefined,
+          );
           if (opened) return;
           const match = await findWorkspaceFileByPath(relativePath);
           if (
             match &&
             match.relativePath !== relativePath &&
-            (await openFile(match))
+            (await openFile(match, position ? { ...position, query: "" } : undefined))
           ) {
             pushNotice("info", `Ouvert : ${match.relativePath}`);
             return;
@@ -1341,19 +1359,14 @@ export function Workspace({
           pushNotice("error", `Fichier introuvable : ${relativePath}`);
           return;
         }
-        const cleaned = cleanChatFilePath(rawPath).replace(/\\/g, "/");
-        if (!cleaned || cleaned.includes("://")) return;
-        // liens — chemin absolu hors de l'espace (Windows « C:/… », réseau « //… »,
-        // Linux/macOS « /… ») : ouvert en lecture dans l'éditeur.
-        if (/^[a-zA-Z]:\//.test(cleaned) || cleaned.startsWith("/")) {
-          if (await openExternalFile(cleaned)) return;
-          const match = await findWorkspaceFileByPath(cleaned);
-          if (match && (await openFile(match))) {
-            pushNotice("info", `Ouvert : ${match.relativePath}`);
-            return;
-          }
-          pushNotice("error", `Fichier introuvable : ${cleaned}`);
+        // liens — chemin hors de l'espace : ouvert en lecture dans l'éditeur.
+        if (await openExternalFile(cible.absolu, position)) return;
+        const match = await findWorkspaceFileByPath(cible.absolu);
+        if (match && (await openFile(match, position ? { ...position, query: "" } : undefined))) {
+          pushNotice("info", `Ouvert : ${match.relativePath}`);
+          return;
         }
+        pushNotice("error", `Fichier introuvable : ${cible.absolu}`);
       })();
     },
     [
@@ -1367,7 +1380,11 @@ export function Workspace({
 
   // Clic droit sur un chemin du chat > « Afficher dans l'explorateur » :
   // volet de gauche affiché, recherche refermée, dossiers dépliés et fichier sélectionné.
-  const [revelationEnAttente, setRevelationEnAttente] = useState<{ chemin: string } | null>(null);
+  const [revelationEnAttente, setRevelationEnAttente] = useState<{ chemin: string; silencieux?: boolean } | null>(null);
+  revelerFichierRef.current = (relativePath: string) => {
+    setGaucheReduite(false);
+    setRevelationEnAttente({ chemin: relativePath, silencieux: true });
+  };
   const revealChatPath = useCallback(
     (rawPath: string) => {
       const relativePath = chatPathToRelative(rawPath, workspacePath);
@@ -1383,11 +1400,16 @@ export function Workspace({
   );
   useEffect(() => {
     if (!revelationEnAttente) return;
+    // Ouverture depuis la recherche : l'arbre n'est pas affiché, on ne le force pas.
+    if (revelationEnAttente.silencieux && fileSearchOpen) {
+      setRevelationEnAttente(null);
+      return;
+    }
     const handle = fileTreeRef.current;
     if (!handle) return;
     setRevelationEnAttente(null);
     void handle.revealPath(revelationEnAttente.chemin).then((ok) => {
-      if (!ok) pushNotice("error", `Introuvable dans l'explorateur : ${revelationEnAttente.chemin}`);
+      if (!ok && !revelationEnAttente.silencieux) pushNotice("error", `Introuvable dans l'explorateur : ${revelationEnAttente.chemin}`);
     });
   });
 
@@ -1885,6 +1907,7 @@ export function Workspace({
         return;
       }
       markConversationStreaming(conversationId, false);
+      refreshFileTreeSoon(); // 0.1.90 : fin d'un tour d'agent = arbre relu une fois
       const workspaceAtRequest = workspacePathRef.current;
       const shouldLoadActive = conversationId === activeConvIdRef.current;
       try {
@@ -1917,7 +1940,7 @@ export function Workspace({
     return () => {
       agentSubsRef.current.delete(handler);
     };
-  }, [markConversationStreaming, refreshChangedFiles]);
+  }, [markConversationStreaming, refreshChangedFiles, refreshFileTreeSoon]);
 
   useEffect(() => {
     let cancelled = false;
@@ -3296,6 +3319,17 @@ export function Workspace({
               height={15}
             />
           </button>
+          {!fileSearchOpen && (
+            <button
+              type="button"
+              className="sidebar__head-btn"
+              title="Rafraîchir l'arbre"
+              aria-label="Rafraîchir l'arbre"
+              onClick={refreshFileTree}
+            >
+              <Icon icon="solar:refresh-linear" width={15} height={15} />
+            </button>
+          )}
           {!fileSearchOpen && (
             <MenuTriExplorateur tri={triExplorateur} onChange={changerTriExplorateur} classeBouton="sidebar__head-btn" />
           )}

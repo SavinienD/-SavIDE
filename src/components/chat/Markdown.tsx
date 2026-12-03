@@ -11,7 +11,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { api } from "../../lib/ipc";
@@ -20,7 +20,7 @@ import { PreCopiable } from "./PreCopiable"; // copier-code
 import { useMenuCheminChat } from "./MenuCheminChat";
 import { ouvrirLien } from "../navigateur/liens"; // navigateur intégré ou du système
 import { caseDansLigne } from "./casesMarkdown";
-import { decouperLiens, estFichier, estUrl, raccourcirUrl } from "./liensChat";
+import { cheminDeUriFichier, decouperLiens, estCheminFichier, estUrl, raccourcirUrl } from "./liensChat";
 import { rehypeAncresLignes } from "../editeur/rehypeAncresLignes";
 import { sourceImage } from "../editeur/imagesMarkdown";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -50,7 +50,29 @@ function isMermaidLanguage(className?: string): boolean {
     .some((name) => name === "mermaid" || name === "language-mermaid");
 }
 
-const isFileToken = estFichier;
+// 0.1.90 : code inline et cible de lien acceptent aussi les chemins avec espaces, file://, #L12.
+const isFileToken = estCheminFichier;
+
+/** Cible d'un lien Markdown vers un fichier, telle qu'à ouvrir (file:// décodé). */
+function cheminDeLien(valeur: string): string {
+  return /^file:\/\//i.test(valeur.trim()) ? cheminDeUriFichier(valeur.trim()) : valeur.trim();
+}
+
+/** Cible de lien Markdown décodée : micromark encode « \ » et les espaces (« C:%5CUsers… »). */
+function cibleDecodee(href: string): string {
+  if (!href.includes("%") || /^file:\/\//i.test(href)) return href;
+  try {
+    return decodeURIComponent(href);
+  } catch {
+    return href;
+  }
+}
+
+/** 0.1.90 : react-markdown vide les cibles « C:\… » ou « file:// » (protocole inconnu) : un lien
+ * vers un fichier garde sa cible, le reste passe par le filtre par défaut. */
+export function transformerUrl(url: string): string {
+  return !estUrl(url) && isFileToken(cibleDecodee(url)) ? url : defaultUrlTransform(url);
+}
 
 /** liens — lien web : gras, surligné, ouvre le navigateur par défaut (Windows, macOS, Linux). */
 function UrlLink({ href, children }: { href: string; children: ReactNode }) {
@@ -257,6 +279,19 @@ export const Markdown = memo(function Markdown({ text, onOpenFile: ouvrirDemande
       h4({ children }) {
         return <h4>{linkifyChildren(children, { onOpenFile })}</h4>;
       },
+      // 0.1.90 : chemins cliquables aussi dans les titres 5-6 et les cellules des tableaux.
+      h5({ children }) {
+        return <h5>{linkifyChildren(children, { onOpenFile })}</h5>;
+      },
+      h6({ children }) {
+        return <h6>{linkifyChildren(children, { onOpenFile })}</h6>;
+      },
+      td({ children, style }) {
+        return <td style={style}>{linkifyChildren(children, { onOpenFile })}</td>;
+      },
+      th({ children, style }) {
+        return <th style={style}>{linkifyChildren(children, { onOpenFile })}</th>;
+      },
       code({ children, className }) {
         const value = childrenToString(children);
         if (isMermaidLanguage(className)) {
@@ -265,7 +300,7 @@ export const Markdown = memo(function Markdown({ text, onOpenFile: ouvrirDemande
         if (!className && isFileToken(value)) {
           return (
             <FileLink
-              path={value}
+              path={cheminDeLien(value)}
               variant="code"
               onOpenFile={onOpenFile}
             >
@@ -287,10 +322,10 @@ export const Markdown = memo(function Markdown({ text, onOpenFile: ouvrirDemande
         );
       },
       a({ href, children }) {
-        const value = href ?? childrenToString(children);
+        const value = href ? cibleDecodee(href) : childrenToString(children);
         if (!estUrl(value) && isFileToken(value)) {
           return (
-            <FileLink path={value} onOpenFile={onOpenFile}>
+            <FileLink path={cheminDeLien(value)} onOpenFile={onOpenFile}>
               {children}
             </FileLink>
           );
@@ -319,6 +354,7 @@ export const Markdown = memo(function Markdown({ text, onOpenFile: ouvrirDemande
     <div className="md">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        urlTransform={transformerUrl}
         rehypePlugins={[
           [rehypeHighlight, { detect: true, ignoreMissing: true }],
           ...(lignesSource ? [rehypeAncresLignes] : []), // après la coloration

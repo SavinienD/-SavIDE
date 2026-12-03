@@ -134,6 +134,20 @@ pub(super) async fn watch_workspace_command(
     let watcher_root = workspace_root.clone();
     let app_for_watcher = app.clone();
     let workspace_id_for_watcher = workspace_id.clone();
+    // 0.1.95 : les événements passent par un anti-rebond (500 ms de calme, 3 s au plus) ; le fil
+    // d'envoi s'arrête de lui-même quand le watcher (seul détenteur du partage) est retiré.
+    let partage = crate::anti_rebond::nouveau();
+    crate::anti_rebond::lancer(&partage, move |lot| {
+        for relative_path in lot {
+            let _ = app_for_watcher.emit(
+                FILE_CHANGE_EVENT_NAME,
+                WorkspaceFileChangeEvent {
+                    workspace_path: workspace_id_for_watcher.clone(),
+                    relative_path,
+                },
+            );
+        }
+    });
     let mut watcher =
         notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
             Ok(event) => {
@@ -141,13 +155,7 @@ pub(super) async fn watch_workspace_command(
                     return;
                 }
                 if event.paths.is_empty() {
-                    let _ = app_for_watcher.emit(
-                        FILE_CHANGE_EVENT_NAME,
-                        WorkspaceFileChangeEvent {
-                            workspace_path: workspace_id_for_watcher.clone(),
-                            relative_path: String::new(),
-                        },
-                    );
+                    crate::anti_rebond::noter(&partage, String::new());
                     return;
                 }
                 for path in event.paths {
@@ -155,13 +163,7 @@ pub(super) async fn watch_workspace_command(
                         continue;
                     }
                     if let Some(relative_path) = event_relative_path(&watcher_root, &path) {
-                        let _ = app_for_watcher.emit(
-                            FILE_CHANGE_EVENT_NAME,
-                            WorkspaceFileChangeEvent {
-                                workspace_path: workspace_id_for_watcher.clone(),
-                                relative_path,
-                            },
-                        );
+                        crate::anti_rebond::noter(&partage, relative_path);
                     }
                 }
             }
@@ -458,7 +460,7 @@ pub(super) async fn resolve_terminal_path_command(
 pub(super) async fn read_external_file_command(
     input: AbsolutePathInput,
 ) -> std::result::Result<axecode_app::FileDocument, String> {
-    let path = std::path::PathBuf::from(&input.path);
+    let path = crate::anti_rebond::developper_tilde(&input.path);
     read_external_file(&path).map_err(error_to_string)
 }
 

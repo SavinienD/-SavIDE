@@ -170,6 +170,7 @@ mod viewers; // viewers
 mod editeur;
 mod workflow;
 mod workspace;
+mod anti_rebond; // 0.1.90 : watcher de l'arbre avec anti-rebond (500 ms)
 mod dossiers; // dossiers renommés ou déplacés
 mod worktrees; // worktrees : une tâche = un worktree prêt à l'emploi
 mod diff; // revue des changements
