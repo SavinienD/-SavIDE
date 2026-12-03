@@ -23,6 +23,7 @@ import {
 import "./freechat.css";
 import { formaterTexte } from "../../lib/plateforme";
 import { useActivite } from "../../lib/useActivite"; // indic-travail
+import { DossierTravail } from "../DossierTravail"; // 0.1.92 : « Sans dossier » visible volet fermé
 import { compteDossier, conversationOccupee, occupe, texteEnCours } from "../../lib/activiteDossiers";
 import { infoBulle } from "../../axe/raccourcis";
 
@@ -180,6 +181,8 @@ export function FreechatView(props: Props) {
     <div className="workspace axe-freechat">
       <div className="titlebar" data-tauri-drag-region data-platform={IS_WINDOWS ? "windows" : undefined}>
         <div className="titlebar__actions" data-tauri-drag-region style={{ left: SIDEBAR_WIDTH + 12, right: BORD_DROIT_BARRE }}>
+          {/* 0.1.92 : conversation sans dossier, visible même volet fermé (clic = rouvre le volet). */}
+          <DossierTravail chemin={null} voletFerme={sidebarCollapsed} onOuvrirVolet={props.onToggleSidebar} />
           <button className="titlebar__btn" data-action="accueil" onClick={props.onHome} title="Revenir à l'accueil">
             <Icon icon="solar:home-2-linear" width={12} height={12} />
             <span className="titlebar__btn-label">Accueil</span>

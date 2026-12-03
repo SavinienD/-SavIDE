@@ -71,3 +71,13 @@ if (typeof scene.clicLienFichier === "string") {
   };
   essai();
 }
+// 0.1.92 — « ouvrirEspace » : sans pilote, l'accueil ouvre l'espace du banc (dossier récent « axecode »).
+if (scene.ouvrirEspace === true) {
+  const debut = Date.now();
+  const essai = () => {
+    const b = [...document.querySelectorAll<HTMLElement>("button.welcome__recent")].find((x) => (x.textContent ?? "").includes("axecode"));
+    if (b) b.click();
+    else if (Date.now() - debut < 15000) window.setTimeout(essai, 200);
+  };
+  essai();
+}

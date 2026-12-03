@@ -255,6 +255,9 @@ export const SCENES = [
   // s'arrête (turn_finished), le service enverra le message plus tard ; en attendant, la bulle du message est
   // déjà dans la conversation (« en cours d'envoi »), retirée de la file, et le bouton reste « Stop ».
   { id: "file-envoi-maintenant", sim: { tour: "en_cours", arretFinit: true }, stockage: () => ({ ...colonnes([ids(2)]), ...fileAttente("c-001", 2) }),
+  // 0.1.92 — volet de gauche fermé : le dossier de travail reste affiché dans la barre du haut.
+  { id: "dossier-volet-ferme", sim: { ouvrirEspace: true }, stockage: () => ({ ...colonnes([ids(2)]), "axe:volet-gauche-reduit": "1" }),
+    temoins: ["sel:.main[data-gauche-reduit='true']", "sel:.titlebar [data-testid='dossier-travail'][data-volet-ferme='true']"] },
     cliquer: ".todo-strip__queue-action[aria-label='Envoyer maintenant le message en attente']",
     temoins: ["sel:.msg[data-role='user'][data-envoi='en-cours']", "sel:.composer__send[data-variant='stop']", "compte:.todo-strip__queue-item=1"] },
   { id: "file-double-entree", sim: { tour: "en_cours", arretFinit: true }, stockage: () => ({ ...colonnes([ids(2)]), ...fileAttente("c-001", 2) }),

@@ -11345,3 +11345,18 @@ textarea {
   opacity: 0.55;
 }
 
+
+/* 0.1.92 : dossier de travail toujours visible dans la barre du haut (même volet de gauche fermé). */
+.titlebar__dossier {
+  font-weight: 600;
+  color: var(--text-1, inherit);
+  max-width: 240px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.titlebar__dossier .titlebar__dossier-nom {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.titlebar__dossier[data-volet-ferme="false"] { cursor: default; }

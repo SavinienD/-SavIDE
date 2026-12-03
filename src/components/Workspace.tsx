@@ -13,6 +13,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Icon } from "@iconify/react";
+import { DossierTravail } from "./DossierTravail"; // 0.1.92 : dossier de travail visible volet fermé
 import { api } from "../lib/ipc";
 import { rafraichirArbre } from "../lib/rafraichirArbre"; // 0.1.91 : arbre rafraîchi sans redessiner Workspace
 import { titreAffiche } from "../lib/titres";
@@ -3926,6 +3927,8 @@ export function Workspace({
           data-tauri-drag-region
           style={{ left: Math.max(IS_MAC ? 80 : 8, largeurGaucheBarre), right: largeurDroiteBarre }}
         >
+          {/* 0.1.92 : dossier de travail toujours visible (clic = rouvre le volet de gauche). */}
+          <DossierTravail chemin={workspacePath} voletFerme={gaucheReduite} onOuvrirVolet={() => setGaucheReduite(false)} />
           {EDITION_LOCALE ? null : <button
             className="titlebar__btn titlebar__btn--remote"
             data-on={remoteActive || remoteStatus?.enabled ? "true" : "false"}
