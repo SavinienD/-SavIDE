@@ -1,4 +1,7 @@
+Nouveautés
+- Fichier ouvert révélé et surligné dans l'arbre.
+Changements
+- Volet de gauche de retour : dossiers et conversations.
+- Arbre mis à jour sans relecture permanente.
 Corrections
-- Interface fluide : la frappe ne redessine plus toute la conversation.
-- Longues conversations : seuls les derniers messages sont affichés.
-- PC moins chargé : les commandes des agents passent après l'interface.
+- Chemins de fichiers toujours cliquables.
