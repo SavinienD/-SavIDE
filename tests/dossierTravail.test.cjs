@@ -36,10 +36,10 @@ const D = require(path.join(ici, "src/components/DossierTravail.tsx"));
 const lire = (rel) => fs.readFileSync(path.join(ici, rel), "utf8");
 
 test("nom court du dossier : Windows, préfixe \\\\?\\, Linux, espace cloud, sans dossier", () => {
-  assert.equal(D.nomDossierTravail("C:\\Users\\Savinien\\Documents\\prime agent"), "prime agent");
+  assert.equal(D.nomDossierTravail("C:\\Users\\Alice\\Documents\\projet demo"), "projet demo");
   assert.equal(D.nomDossierTravail("\\\\?\\C:\\Projets\\axecode\\"), "axecode");
-  assert.equal(D.nomDossierTravail("/home/agent/wt-197"), "wt-197");
-  assert.equal(D.nomDossierTravail("axe-cloud://axe-cloud/home/axe-ycheikh/work"), "work");
+  assert.equal(D.nomDossierTravail("/home/alice/demo"), "demo");
+  assert.equal(D.nomDossierTravail("axe-cloud://espace/home/alice/work"), "work");
   assert.equal(D.nomDossierTravail(null), "Sans dossier");
   assert.equal(D.nomDossierTravail(""), "Sans dossier");
   assert.equal(D.infobulleDossierTravail("\\\\?\\C:\\Projets\\axecode", false), "Dossier de travail\u00a0: C:\\Projets\\axecode");
@@ -57,10 +57,10 @@ async function rendre(props) {
 
 test("volet fermé : nom affiché, chemin complet en infobulle, clic = rouvre le volet", async () => {
   let ouvert = 0;
-  const v = await rendre({ chemin: "C:\\Users\\Savinien\\Documents\\prime agent", voletFerme: true, onOuvrirVolet: () => ouvert++ });
+  const v = await rendre({ chemin: "C:\\Users\\Alice\\Documents\\projet demo", voletFerme: true, onOuvrirVolet: () => ouvert++ });
   const b = v.hote.querySelector('[data-testid="dossier-travail"]');
-  assert.equal(b.textContent, "prime agent");
-  assert.match(b.title, /C:\\Users\\Savinien\\Documents\\prime agent/);
+  assert.equal(b.textContent, "projet demo");
+  assert.match(b.title, /C:\\Users\\Alice\\Documents\\projet demo/);
   await act(async () => { b.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); });
   assert.equal(ouvert, 1);
   await v.fin();
