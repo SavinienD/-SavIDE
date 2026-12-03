@@ -463,6 +463,10 @@ pub(crate) fn arguments_notify_send(appli: &str, titre: &str, texte: &str, actio
 }
 
 fn montrer_systeme(app: &AppHandle, ev: &Evenement) {
+    // 0.1.93 : plus aucune notification du système.
+    if true {
+        return;
+    }
     let titre = if ev.titre.trim().is_empty() { nom_appli(app) } else { ev.titre.clone() };
     #[cfg(windows)]
     if let Err(err) = toast::montrer(app, &titre, &ev.texte, ev.clone()) {

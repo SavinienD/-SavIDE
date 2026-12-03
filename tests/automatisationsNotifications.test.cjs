@@ -62,7 +62,7 @@ test("appli fermée : un seul mot pour les exécutions finies depuis la dernièr
   assert.equal(une.texte, "1 exécution pendant que l'appli était fermée\u00a0: 1 réussie.");
 });
 
-test("emettre : événement `ide-notification` sur window (contrat commun)", () => {
+test("emettre : notifications coupées (0.1.93), aucun événement", () => {
   const recus = [];
   const avant = { window: global.window, CustomEvent: global.CustomEvent };
   global.window = { dispatchEvent: (e) => recus.push(e) };
@@ -78,9 +78,7 @@ test("emettre : événement `ide-notification` sur window (contrat commun)", () 
     global.window = avant.window;
     global.CustomEvent = avant.CustomEvent;
   }
-  assert.equal(recus.length, 1);
-  assert.equal(recus[0].type, "ide-notification");
-  assert.deepEqual(recus[0].detail, { genre: "fini", titre: "t", texte: "x" });
+  assert.equal(recus.length, 0);
 });
 
 test("l'écoute des fins d'exécution est montée avec l'écran (accueil et dossier)", () => {

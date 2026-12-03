@@ -72,7 +72,7 @@ export function resumeAbsence(liste: Automatisation[], depuisMs: number): Detail
   };
 }
 
-export function emettre(detail: DetailNotification): void {
-  window.dispatchEvent(new CustomEvent("ide-notification", { detail }));
+export function emettre(_detail: DetailNotification): void {
+  // 0.1.93 : notifications coupées.
 }
 

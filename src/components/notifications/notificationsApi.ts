@@ -78,8 +78,8 @@ export function normaliserEtat(brut: unknown): EtatCentre {
 
 export const notificationsApi = {
   lister: () => invoke<unknown>("notifications_lister").then(normaliserEtat),
-  signaler: (signalement: SignalementNotif) =>
-    invoke<DecisionNotif | null>("notifications_signaler", { signalement: franciser(signalement) }),
+  // 0.1.93 : notifications coupées (ni bulle système, ni son, ni cloche).
+  signaler: (_signalement: SignalementNotif): Promise<DecisionNotif | null> => Promise.resolve(null),
   effacerEtat: (sessionId: string) => invoke<void>("notifications_effacer_etat", { sessionId }),
   marquerLu: (cle?: string, sessionId?: string) =>
     invoke<void>("notifications_marquer_lu", { cle: cle ?? null, sessionId: sessionId ?? null }),
