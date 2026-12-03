@@ -1,7 +1,4 @@
-Nouveautés
-- Fichier ouvert révélé et surligné dans l'arbre.
 Changements
-- Volet de gauche de retour : dossiers et conversations.
-- Arbre mis à jour sans relecture permanente.
+- Dossiers chargés seulement à l'ouverture.
 Corrections
-- Chemins de fichiers toujours cliquables.
+- Fenêtre réactive pendant que l'agent travaille.
