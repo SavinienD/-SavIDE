@@ -150,6 +150,7 @@ import { brancherAvis, brancherExistence } from "../axe/voix/dicteeCible";
 import { dansRect, echelleDepot, messageDepotVide, pointCss, zoneSous } from "../lib/depot";
 import { loadUiZoom } from "../axe/zoom";
 import { apprendreDuMessage } from "../axe/voix/vocabulaireAuto"; // voix-vocabulaire
+import { programmerAmorceVocabulaire } from "../axe/voix/amorceVocabulaire"; // voix-vocabulaire (amorçage unique)
 import { noterConversation } from "../lib/gardienPage";
 import { garderSeulement } from "./chat/vuesConversations"; // mémoire
 import { appliquerEnregistrement } from "./editeur/onglets";
@@ -578,6 +579,9 @@ export function Workspace({
     },
     [],
   );
+
+  // voix-vocabulaire — une seule fois par poste : apprend des messages déjà tapés.
+  useEffect(() => programmerAmorceVocabulaire(workspacePathRef.current), []);
 
   const refreshConversationList = useCallback(async () => {
     const workspaceAtRequest = workspacePath;

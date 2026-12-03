@@ -72,6 +72,7 @@ export function VoixSection({ workspacePath }: { workspacePath?: string }) {
     enregistrerVocabulaire(suivant);
   };
   const appris = motsAppris(vocab);
+  const MOTS_AFFICHES = 120; // les plus fréquents ; le reste est suivi mais pas affiché
   const envoye = vocabulaireEffectif(reglages.vocabulaire, vocab);
   const envoyes = new Set(envoye.split(", ").map((t) => t.toLowerCase()));
 
@@ -263,9 +264,9 @@ export function VoixSection({ workspacePath }: { workspacePath?: string }) {
             Apprendre les mots que je tape
             <br />
             <span className="axe-appearance__hint">
-              Noms propres, sigles et termes techniques vus dans au moins deux de vos messages,
-              ajoutés au vocabulaire de la dictée. Gardés sur ce poste. Jamais de mot de passe, de
-              clé, de jeton ni de lien.
+              Noms, sigles et termes peu courants (même tapés en minuscules) vus dans au moins deux
+              de vos messages, ajoutés au vocabulaire de la dictée, les plus fréquents d'abord. Gardés
+              sur ce poste. Jamais de mot de passe, de clé, de jeton ni de lien.
             </span>
           </span>
         </label>
@@ -285,7 +286,7 @@ export function VoixSection({ workspacePath }: { workspacePath?: string }) {
             </div>
             {appris.length > 0 && (
               <ul className="axe-voix-appris__liste" aria-label="Mots appris">
-                {appris.map((mot) => (
+                {appris.slice(0, MOTS_AFFICHES).map((mot) => (
                   <li key={mot.cle} className="axe-voix-appris__mot" data-mot={mot.cle} data-envoye={envoyes.has(mot.cle) ? "true" : "false"}>
                     <span title={`Vu dans ${mot.n} messages`}>{mot.forme}</span>
                     <button
