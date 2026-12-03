@@ -72,7 +72,7 @@ test("« Rechercher dans ce dossier » : dossier gardé, événement, filtre des
 
 test("branché : couleurs et lettre dans l'arbre, entrée du clic droit, volet limité, commandes Tauri", () => {
   const arbre = lire("src/components/FileTree.tsx");
-  assert.match(arbre, /useEtatGit\(workspacePath/);
+  assert.match(arbre, /useEtatGit\(racineOuverte \? workspacePath : ""/); // 0.1.91 : arbre ouvert seulement
   assert.match(arbre, /data-git=\{/);
   assert.match(arbre, /className="tree-row__git"/);
   assert.match(arbre, /Rechercher dans ce dossier/);

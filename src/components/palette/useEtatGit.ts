@@ -13,7 +13,7 @@ export function useEtatGit(dossier: string, ...jetons: unknown[]): CarteGit | nu
   const [carte, setCarte] = useState<CarteGit | null>(null);
   const derniere = useRef(0);
   useEffect(() => {
-    if (cloudConnectionFromPath(dossier)) {
+    if (!dossier || cloudConnectionFromPath(dossier)) { // 0.1.91 : arbre replié = aucune lecture
       setCarte(null);
       return;
     }

@@ -77,7 +77,7 @@ test("révéler un fichier profond : parents dépliés, ligne surlignée et déf
   const ref = React.createRef();
   const props = { ref, workspacePath: "/ws", onOpenFile: () => {}, activeFile: null };
   await act(async () => { root.render(React.createElement(FileTree, props)); await attendre(); });
-  assert.ok(ligne(hote, "src"), "racine listée");
+  assert.equal(ligne(hote, "src"), null, "0.1.91 : dossier de travail replié au départ, rien lu");
   assert.equal(ligne(hote, "src/deep"), null, "src replié au départ");
 
   let ok;

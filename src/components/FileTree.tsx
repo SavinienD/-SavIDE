@@ -26,6 +26,7 @@ import {
 } from "../lib/arbreFichiers";
 import { estMac, estWindows } from "../lib/plateforme";
 import { useEtatGit } from "./palette/useEtatGit"; // couleurs git de l'explorateur
+import { useJetonArbre } from "../lib/rafraichirArbre"; // 0.1.91 : rafraîchissement sans redessiner Workspace
 import { etatDe, LIBELLES_GIT, type CarteGit } from "./palette/etatGit";
 import { demanderRechercheDossier } from "./palette/rechercheDossier"; // « Rechercher dans ce dossier »
 import "./palette/explorateur.css";
@@ -141,13 +142,22 @@ export const FileTree = forwardRef<FileTreeHandle, Props>(function FileTree(
     onEntryRenamed,
     onEntryDeleted,
     onEntriesMoved,
-    refreshToken,
+    refreshToken: jetonParent,
     dropActive,
     dropTargetRelative,
     tri = TRI_PAR_DEFAUT,
   },
   ref,
 ) {
+  // 0.1.91 : jeton de rafraîchissement tenu hors de Workspace (src/lib/rafraichirArbre.ts).
+  const refreshToken = (jetonParent ?? 0) + useJetonArbre();
+  // 0.1.91 : par défaut, seul le dossier de travail est montré, replié, sans aucune lecture du
+  // disque ; son contenu est lu au clic, un niveau à la fois.
+  const [racineOuverte, setRacineOuverte] = useState(false);
+  const racineOuverteRef = useRef(false);
+  racineOuverteRef.current = racineOuverte;
+  /** Racine déjà lue par « révéler le fichier » : l'ouverture qui suit ne la relit pas. */
+  const racineDejaLueRef = useRef(false);
   const [roots, setRoots] = useState<WorkspaceEntry[]>([]);
   const [expanded, setExpanded] = useState<Record<string, NodeState>>({});
   const [rootError, setRootError] = useState<string | null>(null);
@@ -166,7 +176,7 @@ export const FileTree = forwardRef<FileTreeHandle, Props>(function FileTree(
   const [internalDropHoverRelative, setInternalDropHoverRelative] =
     useState<string | null>(null);
   const [dragPreview, setDragPreview] = useState<DragPreviewState | null>(null);
-  const carteGit = useEtatGit(workspacePath, refreshToken, localRefreshToken);
+  const carteGit = useEtatGit(racineOuverte ? workspacePath : "", refreshToken, localRefreshToken); // 0.1.91 : arbre ouvert seulement
   // « Ouvrir dans VS Code / Cursor / Zed… » (éditeurs trouvés sur le poste).
   const [editeurs, setEditeurs] = useState<Editeur[]>([]);
   useEffect(() => {
@@ -196,11 +206,20 @@ export const FileTree = forwardRef<FileTreeHandle, Props>(function FileTree(
     const workspaceChanged = workspacePathRef.current !== workspacePath;
     workspacePathRef.current = workspacePath;
     const expandedSnapshot = workspaceChanged ? {} : expandedRef.current;
-    const expandedNodes = Object.values(expandedSnapshot).filter(
-      (state) => state.expanded || state.children,
-    );
+    // 0.1.91 : seuls les dossiers dépliés sont relus ; un dossier replié oublie son contenu
+    // (relu quand on le rouvre).
+    const expandedNodes = Object.values(expandedSnapshot).filter((state) => state.expanded);
+    if (!workspaceChanged && Object.values(expandedSnapshot).some((s) => !s.expanded && s.children)) {
+      const sansReplies: Record<string, NodeState> = {};
+      for (const [k, s] of Object.entries(expandedSnapshot)) sansReplies[k] = s.expanded ? s : { ...s, children: undefined };
+      expandedRef.current = sansReplies;
+      setExpanded(sansReplies);
+    }
 
     if (workspaceChanged) {
+      racineOuverteRef.current = false;
+      racineDejaLueRef.current = false;
+      setRacineOuverte(false);
       expandedRef.current = {};
       setExpanded({});
       setRoots([]);
@@ -225,6 +244,13 @@ export const FileTree = forwardRef<FileTreeHandle, Props>(function FileTree(
       hoverExpandPathRef.current = null;
     }
 
+    // 0.1.91 : dossier de travail replié = aucune lecture.
+    if (workspaceChanged || !racineOuverteRef.current) return;
+    // Ouverture faite par « révéler le fichier » : racine et parents viennent d'être lus.
+    if (racineDejaLueRef.current) {
+      racineDejaLueRef.current = false;
+      return;
+    }
     let cancelled = false;
     setRootError(null);
     (async () => {
@@ -278,7 +304,7 @@ export const FileTree = forwardRef<FileTreeHandle, Props>(function FileTree(
     return () => {
       cancelled = true;
     };
-  }, [workspacePath, refreshToken, localRefreshToken]);
+  }, [workspacePath, refreshToken, localRefreshToken, racineOuverte]);
 
   useEffect(() => {
     return () => {
@@ -528,9 +554,18 @@ export const FileTree = forwardRef<FileTreeHandle, Props>(function FileTree(
       const parts = relativePath.split("/").filter(Boolean);
       if (!parts.length) return false;
       const meme = (a: string, b: string) => a === b || a.toLowerCase() === b.toLowerCase();
-      let liste = rootsRef.current.length
+      let liste = rootsRef.current.length && racineOuverteRef.current
         ? rootsRef.current
         : await api.listEntries(workspacePath).catch(() => [] as WorkspaceEntry[]);
+      // 0.1.91 : dossier de travail replié : il s'ouvre avec la racine lue ici (pas de relecture),
+      // puis seule la chaîne des dossiers parents est lue.
+      if (!racineOuverteRef.current) {
+        racineDejaLueRef.current = true;
+        racineOuverteRef.current = true;
+        rootsRef.current = liste;
+        setRoots(liste);
+        setRacineOuverte(true);
+      }
       let trouve: WorkspaceEntry | null = null;
       for (let i = 0; i < parts.length; i += 1) {
         const chemin = parts.slice(0, i + 1).join("/");
@@ -567,6 +602,7 @@ export const FileTree = forwardRef<FileTreeHandle, Props>(function FileTree(
     ref,
     () => ({
       startCreateRoot: (kind: WorkspaceEntry["kind"]) => {
+        setRacineOuverte(true); // 0.1.91 : la création à la racine ouvre le dossier de travail
         void startCreate(kind, null);
       },
       revealPath,
@@ -1347,7 +1383,20 @@ export const FileTree = forwardRef<FileTreeHandle, Props>(function FileTree(
           onCancel={cancelEdit}
         />
       )}
-      {sortedRoots.map((entry) => (
+      {/* 0.1.91 : le dossier de travail, replié par défaut (contenu lu au clic). */}
+      <div
+        className="tree-row tree-row--racine"
+        data-testid="arbre-racine"
+        role="treeitem"
+        aria-expanded={racineOuverte}
+        style={{ paddingLeft: 6 }}
+        onClick={() => setRacineOuverte((v) => !v)}
+        title={workspacePath}
+      >
+        <Icon icon={racineOuverte ? "codicon:chevron-down" : "codicon:chevron-right"} width={14} />
+        <span className="tree-row__name">{nomRacine(workspacePath)}</span>
+      </div>
+      {racineOuverte && sortedRoots.map((entry) => (
         <TreeNode
           tri={tri}
           key={entry.relativePath}
@@ -1380,7 +1429,7 @@ export const FileTree = forwardRef<FileTreeHandle, Props>(function FileTree(
           git={carteGit}
         />
       ))}
-      {!roots.length && !rootCreate && !rootError && (
+      {racineOuverte && !roots.length && !rootCreate && !rootError && (
         <div className="tree-empty">Aucun fichier</div>
       )}
       {menu && (
@@ -2330,4 +2379,9 @@ export function MenuTriExplorateur({
       )}
     </span>
   );
+}
+
+/** 0.1.91 : nom du dossier de travail affiché en tête de l'arbre. */
+function nomRacine(chemin: string): string {
+  return chemin.replace(/^axe-cloud:\/\/[^/]+/, "").split(/[\\/]/).filter(Boolean).pop() ?? chemin;
 }

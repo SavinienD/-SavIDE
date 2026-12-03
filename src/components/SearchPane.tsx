@@ -9,6 +9,7 @@ import {
   oublierRechercheDossier,
 } from "./palette/rechercheDossier"; // « Rechercher dans ce dossier »
 import { fileIcon } from "../lib/fileIcon";
+import { useJetonArbre } from "../lib/rafraichirArbre";
 import type {
   EditorRevealTarget,
   WorkspaceEntry,
@@ -39,7 +40,8 @@ function chercher(workspacePath: string, query: string, dossier: string | null):
   return invoke<WorkspaceSearchResult>("palette_recherche_dossier", { input: { workspacePath, dossier, query } });
 }
 
-export function SearchPane({ workspacePath, refreshToken, onOpenFile }: Props) {
+export function SearchPane({ workspacePath, refreshToken: jetonParent, onOpenFile }: Props) {
+  const refreshToken = (jetonParent ?? 0) + useJetonArbre(); // 0.1.91 : jeton hors de Workspace
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<WorkspaceSearchResult | null>(null);
   const [loading, setLoading] = useState(false);

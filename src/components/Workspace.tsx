@@ -14,6 +14,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Icon } from "@iconify/react";
 import { api } from "../lib/ipc";
+import { rafraichirArbre } from "../lib/rafraichirArbre"; // 0.1.91 : arbre rafraîchi sans redessiner Workspace
 import { titreAffiche } from "../lib/titres";
 import { modelRefWithThinking, thinkingFromRef } from "../lib/models";
 import { Splitter } from "./Splitter";
@@ -877,7 +878,6 @@ export function Workspace({
     quitterAutres: () => { setSettingsActive(false); setRemoteActive(false); },
   });
   const [remoteStatus, setRemoteStatus] = useState<RemoteStatus | null>(null);
-  const [fileTreeRefreshToken, setFileTreeRefreshToken] = useState(0);
   const [fileSearchOpen, setFileSearchOpen] = useState(false);
   const [pendingRootCreate, setPendingRootCreate] = useState<
     "file" | "directory" | null
@@ -934,8 +934,10 @@ export function Workspace({
 
   // 0.1.90 : l'arbre est relu sur événement (fichier écrit par un outil ou vu par le watcher
   // Rust, fin d'un tour, retour sur la fenêtre, bouton « Rafraîchir »), jamais en boucle.
+  // 0.1.91 : jeton tenu hors de Workspace (src/lib/rafraichirArbre.ts) : un rafraîchissement
+  // de l'arbre ne redessine ni Workspace ni ChatPane.
   const refreshFileTree = useCallback(() => {
-    setFileTreeRefreshToken((value) => value + 1);
+    rafraichirArbre();
   }, []);
 
   // Anti-rebond : une rafale d'événements (un agent qui écrit 50 fichiers) = une relecture,
@@ -3346,7 +3348,6 @@ export function Workspace({
         <SearchPane
           workspacePath={workspacePath}
           onOpenFile={openFile}
-          refreshToken={fileTreeRefreshToken}
         />
       ) : (
         <FileTree
@@ -3358,7 +3359,6 @@ export function Workspace({
           onEntryRenamed={handleTreeEntryRenamed}
           onEntryDeleted={handleTreeEntryDeleted}
           onEntriesMoved={handleTreeEntriesMoved}
-          refreshToken={fileTreeRefreshToken}
           dropActive={fileTreeDropState.active}
           dropTargetRelative={fileTreeDropState.targetRelative}
           tri={triExplorateur}
