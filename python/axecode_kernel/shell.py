@@ -21,7 +21,7 @@ import time
 import uuid
 from typing import Optional
 
-from axecode_kernel import bridge
+from axecode_kernel import _priorite, bridge
 
 __all__ = ["run", "session", "Session", "start", "poll", "stop", "default_shell"]
 
@@ -54,7 +54,8 @@ def _clip(text: str) -> str:
 
 
 def _creationflags() -> int:
-    return 0x08000000 if IS_WINDOWS else 0  # CREATE_NO_WINDOW
+    # CREATE_NO_WINDOW, et priorité basse : les commandes des agents passent après l'interface.
+    return (0x08000000 | _priorite.drapeaux_windows()) if IS_WINDOWS else 0
 
 
 def run(cmd: str, timeout: Optional[float] = 120, cwd: Optional[str] = None, env: Optional[dict] = None,
@@ -309,7 +310,8 @@ class Commande(Session):
         if IS_WINDOWS:
             from axecode_kernel import _winjob
 
-            self.proc, self._job = _winjob.lancer_dans_job(_argv(cmd), **options)
+            self.proc, self._job = _winjob.lancer_dans_job(_argv(cmd), creationflags=_priorite.drapeaux_windows(),
+                                                           **options)
         else:
             self.proc = subprocess.Popen(_argv(cmd), **options)
         with _commandes_lock:

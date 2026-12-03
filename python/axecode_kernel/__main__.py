@@ -618,6 +618,13 @@ def _handle(kernel: Kernel, message: dict) -> bool:
 
 def main() -> int:
     try:
+        from axecode_kernel import _priorite
+
+        # Le noyau et tout ce qu'il lance passent après l'interface (voir _priorite.py).
+        _priorite.baisser_processus_courant()
+    except Exception:
+        traceback.print_exc()
+    try:
         from axecode_kernel import _env
 
         _env.prepare()  # environnement utilisateur, certificats, PATH (voir _env.py)

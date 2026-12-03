@@ -193,6 +193,11 @@ pub fn shell_cmd(cmd: &str) -> tokio::process::Command {
         let mut c = __nw_tokio("pwsh");
         c.args(["-NoProfile", "-NonInteractive", "-Command", cmd]);
         c
+    } else if let Some(nice) = programme_nice() {
+        // Priorité basse (gentillesse 10) : les commandes des agents passent après l'interface.
+        let mut c = __nw_tokio(nice);
+        c.args(["-n", "10", "sh", "-c", cmd]);
+        c
     } else {
         let mut c = __nw_tokio("sh");
         c.args(["-c", cmd]);
@@ -201,9 +206,16 @@ pub fn shell_cmd(cmd: &str) -> tokio::process::Command {
     c.stdin(std::process::Stdio::null());
     #[cfg(windows)]
     {
-        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS (les processus enfants en héritent) :
+        // les commandes des agents passent après l'interface et le service.
+        c.creation_flags(0x0800_0000 | 0x0000_4000);
     }
     c
+}
+
+/// `nice` (Linux, macOS) s'il est présent ; sinon la commande garde la priorité du service.
+fn programme_nice() -> Option<&'static str> {
+    ["/usr/bin/nice", "/bin/nice"].into_iter().find(|p| std::path::Path::new(p).exists())
 }
 
 /// Un essai de condition : `(réussi, code, sortie)`.
@@ -257,6 +269,14 @@ fn __nw_tokio<S: AsRef<std::ffi::OsStr>>(p: S) -> tokio::process::Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn commande_guettee_en_priorite_basse() {
+        let sortie = shell_cmd("ps -o ni= -p $$").output().await.unwrap();
+        let ni: i32 = String::from_utf8_lossy(&sortie.stdout).trim().parse().unwrap();
+        assert!(ni >= 10, "gentillesse {ni}");
+    }
 
     #[test]
     fn reveil_aller_retour() {

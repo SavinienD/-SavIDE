@@ -477,8 +477,23 @@ impl Inner {
         for (cle, valeur) in &l.env {
             command.env(cle, valeur);
         }
+        // Priorité basse : un agent en ligne de commande passe après l'interface et le service
+        // (Windows : BELOW_NORMAL_PRIORITY_CLASS, hérité par ses processus ; ailleurs : nice 10).
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000 | 0x0000_4000);
         #[cfg(unix)]
-        command.process_group(0);
+        {
+            command.process_group(0);
+            // SAFETY: only an async-signal-safe call (`setpriority`) runs after fork.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::getpriority(libc::PRIO_PROCESS, 0) < 10 {
+                        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                    }
+                    Ok(())
+                });
+            }
+        }
         let consigne = if l.prompt_stdin { Some(std::fs::read(dir.join(BRIEF_FILE))?) } else { None };
         let child = command.spawn().map_err(|e| AgentsError::Launch(e.to_string()))?;
         self.suivre_enfant(id, &dir, child, consigne)

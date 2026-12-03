@@ -3,6 +3,7 @@ import { filtrerMentionsConversation } from "./mentionsLibre"; // mention-libre
 import { historiquePrompts, memoriserPrompt, naviguer, type EtatHistorique } from "./historiquePrompts";
 import {
   Fragment, // providers
+  memo,
   createContext, // couleurs
   useContext, // couleurs
   useCallback,
@@ -26,6 +27,7 @@ import { AIThinkingBlock } from "./AIThinkingBlock";
 import { FileChangeBlock } from "./FileChangeBlock";
 import { FileLinkedText, Markdown } from "./Markdown";
 import { BarreLiens } from "./BarreLiens";
+import { debutAffiche, TRANCHE_MESSAGES, useRappelsStables } from "./rappelsStables"; // frappe fluide, rendu limité
 import { ActionsCheminChatContext, type ActionsCheminChat } from "./MenuCheminChat";
 import { cheminsACopier } from "../../lib/cheminsChat";
 import { PlanningNextMoveBlock } from "./PlanningNextMoveBlock";
@@ -3604,6 +3606,20 @@ export function ChatPane({
     () => buildTeamCompletionByTeam(teamTaskBlocks),
     [teamTaskBlocks],
   );
+  // Frappe fluide : rappels de la liste des messages stables (la liste, mémoïsée, ne se
+  // redessine plus à chaque touche de la saisie).
+  const rien = () => {};
+  const rappelsBlocs = useRappelsStables({
+    onRewindMessage: viewingSubAgent ? rien : handleRewindToMessage,
+    onAnswerQuestion: viewingSubAgent ? rien : handleQuestionAnswer,
+    onPlanKeepUpdating: viewingSubAgent ? rien : handlePlanKeepUpdating,
+    onPlanImplement: viewingSubAgent ? rien : handlePlanImplement,
+    onPlanImplementWithSwarm: viewingSubAgent ? rien : handlePlanImplementWithSwarm,
+    onPlanImplementFresh: viewingSubAgent ? rien : handlePlanImplementFresh,
+    onPlanImplementFreshWithSwarm: viewingSubAgent ? rien : handlePlanImplementFreshWithSwarm,
+    onOpenSubAgent: viewingSubAgent ? rien : handleOpenSubAgent,
+    onStopAgentSwarm: viewingSubAgent ? rien : handleStopAgentSwarm,
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -3802,30 +3818,28 @@ export function ChatPane({
               {displayView.blocks.length > 0 && (
                 <SkillsActifsContext.Provider value={enabledSkillNames}>
                   <ChatBlocks
+                    key={`${conversationId}:${activeSubAgentId ?? ""}`}
                     blocks={displayView.blocks}
+                    loinDeLaFin={pasEnBas}
                     onPreviewImage={setPreviewImage}
-                    onRewindMessage={viewingSubAgent ? () => {} : handleRewindToMessage}
+                    onRewindMessage={rappelsBlocs.onRewindMessage}
                     rewindDisabled={viewingSubAgent || view.status === "streaming" || !actionsDuPc(espaceCloud).reecriture /* parcours-collegue (D10) */}
                     rewriteHistoryIndex={
                       viewingSubAgent ? null : rewriteState?.historyIndex ?? null
                     }
                     onOpenFile={ouvrirFichier}
-                    onAnswerQuestion={viewingSubAgent ? () => {} : handleQuestionAnswer}
+                    onAnswerQuestion={rappelsBlocs.onAnswerQuestion}
                     answerQuestionDisabled={viewingSubAgent}
                     allowStopQuestions={!viewingSubAgent && effectiveMode === "plan"}
-                    onPlanKeepUpdating={viewingSubAgent ? () => {} : handlePlanKeepUpdating}
-                    onPlanImplement={viewingSubAgent ? () => {} : handlePlanImplement}
-                    onPlanImplementWithSwarm={
-                      viewingSubAgent ? () => {} : handlePlanImplementWithSwarm
-                    }
-                    onPlanImplementFresh={viewingSubAgent ? () => {} : handlePlanImplementFresh}
-                    onPlanImplementFreshWithSwarm={
-                      viewingSubAgent ? () => {} : handlePlanImplementFreshWithSwarm
-                    }
+                    onPlanKeepUpdating={rappelsBlocs.onPlanKeepUpdating}
+                    onPlanImplement={rappelsBlocs.onPlanImplement}
+                    onPlanImplementWithSwarm={rappelsBlocs.onPlanImplementWithSwarm}
+                    onPlanImplementFresh={rappelsBlocs.onPlanImplementFresh}
+                    onPlanImplementFreshWithSwarm={rappelsBlocs.onPlanImplementFreshWithSwarm}
                     planActionDisabled={viewingSubAgent || view.status === "streaming"}
                     agentTeamsEnabled={!viewingSubAgent && agentTeamsEnabled}
-                    onOpenSubAgent={viewingSubAgent ? () => {} : handleOpenSubAgent}
-                    onStopAgentSwarm={viewingSubAgent ? undefined : handleStopAgentSwarm}
+                    onOpenSubAgent={rappelsBlocs.onOpenSubAgent}
+                    onStopAgentSwarm={viewingSubAgent ? undefined : rappelsBlocs.onStopAgentSwarm}
                     teamAgents={activeTeamAgentRoster}
                     teamCompletionByTeam={teamCompletionByTeam}
                     activeTeamNames={activeTeamNames}
@@ -6421,8 +6435,11 @@ function toQuestionItem(block: QuestionToolBlock): QuestionItem {
   };
 }
 
-function ChatBlocks({
+// Liste des messages : mémoïsée (la frappe ne la redessine pas) et limitée aux derniers
+// messages montés ; « Afficher les messages précédents » en ajoute TRANCHE_MESSAGES.
+const ChatBlocks = memo(function ChatBlocks({
   blocks,
+  loinDeLaFin,
   onPreviewImage,
   onRewindMessage,
   rewindDisabled,
@@ -6446,6 +6463,8 @@ function ChatBlocks({
   activeAgentName,
 }: {
   blocks: ChatBlock[];
+  /** L'utilisateur lit plus haut : le début est gelé (rien ne disparaît au-dessus). */
+  loinDeLaFin: boolean;
   onPreviewImage: (path: string) => void;
   onRewindMessage: (block: Extract<ChatBlock, { kind: "user-text" }>) => void;
   rewindDisabled: boolean;
@@ -6474,9 +6493,47 @@ function ChatBlocks({
 }) {
   const deferred = useDeferredValue(blocks);
   const items = useMemo(() => renderItemsFromBlocks(deferred), [deferred]);
+  // null : on suit la fin (les TRANCHE_MESSAGES derniers) ; sinon premier élément monté.
+  const [depuis, setDepuis] = useState<number | null>(null);
+  const debut = debutAffiche(items.length, depuis);
+  const debutRef = useRef(debut);
+  debutRef.current = debut;
+  useEffect(() => {
+    setDepuis(loinDeLaFin ? (d) => d ?? debutRef.current : null);
+  }, [loinDeLaFin]);
+  const boutonRef = useRef<HTMLButtonElement | null>(null);
+  const ancreRef = useRef<{ el: Element; haut: number } | null>(null);
+  const afficherPrecedents = useCallback(() => {
+    const premier = boutonRef.current?.nextElementSibling;
+    ancreRef.current = premier ? { el: premier, haut: premier.getBoundingClientRect().top } : null;
+    setDepuis(Math.max(0, debutRef.current - TRANCHE_MESSAGES));
+  }, []);
+  // Messages ajoutés au-dessus : le message qui était en haut reste à sa place à l'écran.
+  useLayoutEffect(() => {
+    const ancre = ancreRef.current;
+    ancreRef.current = null;
+    if (!ancre || !ancre.el.isConnected) return;
+    const corps = ancre.el.closest(".chat-body");
+    const ecart = ancre.el.getBoundingClientRect().top - ancre.haut;
+    if (corps && ecart) corps.scrollTop += ecart;
+  }, [debut]);
   return (
     <>
-      {items.map((item, index) => {
+      {debut > 0 ? (
+        <button
+          ref={boutonRef}
+          type="button"
+          className="chat-precedents"
+          data-testid="chat-messages-precedents"
+          onClick={afficherPrecedents}
+          title={`${debut} élément${debut > 1 ? "s" : ""} plus ancien${debut > 1 ? "s" : ""} dans cette conversation`}
+        >
+          <Icon icon="solar:alt-arrow-up-linear" width={13} height={13} />
+          <span>Afficher les messages précédents</span>
+        </button>
+      ) : null}
+      {items.slice(debut).map((item, position) => {
+        const index = debut + position;
         if (item.kind === "questionnaire") {
           return (
             <div
@@ -6520,9 +6577,10 @@ function ChatBlocks({
       })}
     </>
   );
-}
+});
 
-function BlockView({
+// Message mémoïsé : seuls les messages modifiés (bloc en cours d'écriture) sont redessinés.
+const BlockView = memo(function BlockView({
   block,
   onPreviewImage,
   onRewindMessage,
@@ -6836,7 +6894,7 @@ function BlockView({
         </div>
       );
   }
-}
+});
 
 // commandes — identifiant du dernier réveil affiché (fait clignoter l'icône heartbeat).
 function dernierReveilId(blocks: ChatBlock[]): string | null {
