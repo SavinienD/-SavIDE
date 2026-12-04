@@ -3,15 +3,31 @@
 // (serveurs du dossier) et volet de l'élément choisi. La page web elle-même est une vue
 // native posée par l'appli sur la zone `.nav__page` : rien de l'interface ne doit passer
 // dessus (volets à côté, vue cachée quand un menu ou une fenêtre la recouvre).
+// Onglets : barre d'onglets au-dessus, une vue native par onglet ; seule celle de
+// l'onglet actif est posée, les autres restent cachées avec leur page.
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Icon } from "@iconify/react";
 import { loadUiZoom, onUiZoomChange } from "../../axe/zoom";
 import { APPAREILS, versLogique, zonePage, zoomVoisin, type AppareilId, type Rect } from "./appareils";
 import { resumeElement, stylesUtiles, texteElement } from "./design";
-import { ETAT_VIDE, ecouterNavigateur, navigateurApi, type ElementChoisi, type EtatNavigateur, type PortOuvert, type Zone } from "./navigateurApi";
+import { ETAT_VIDE, ecouterNavigateur, navigateurApi, type ElementChoisi, type ListeOnglets, type PortOuvert, type Zone } from "./navigateurApi";
+import { etatActif, iconeSure, pageVide, titreOnglet } from "./onglets";
 import { rectsFlottants, zoneRecouverte } from "./recouvrement";
 import { envoyerAuChat } from "./versChat";
 import "./navigateur.css";
+
+/** Onglets de pages (tenus par useOngletNavigateur). */
+export type OngletsNavigateur = {
+  liste: ListeOnglets;
+  /** Onglets gardés du dossier déjà rouverts. */
+  pret: boolean;
+  /** Change quand la barre d'adresse doit prendre le focus (nouvel onglet vide). */
+  focusAdresse: number;
+  nouveau: (url?: string) => Promise<ListeOnglets>;
+  changer: (id: string) => Promise<void>;
+  fermer: (id: string) => Promise<void>;
+  appliquer: (liste: ListeOnglets) => void;
+};
 
 type Props = {
   workspacePath: string;
@@ -21,6 +37,7 @@ type Props = {
   conversationId: string;
   /** Lien ouvert depuis le chat ou le terminal (n change à chaque demande). */
   demande: { url: string; n: number } | null;
+  onglets: OngletsNavigateur;
 };
 
 /** Une seule copie de l'onglet pilote la vue native (éditeur dupliqué : l'autre attend). */
@@ -37,14 +54,12 @@ function memeZone(a: Zone | null, b: Zone | null): boolean {
   return Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5 && Math.abs(a.largeur - b.largeur) < 0.5 && Math.abs(a.hauteur - b.hauteur) < 0.5;
 }
 
-function pageVide(etat: EtatNavigateur): boolean {
-  return !etat.ouvert || !etat.url || etat.url === "about:blank";
-}
-
-export function OngletNavigateur({ workspacePath, actif, conversationId, demande }: Props) {
+export function OngletNavigateur({ workspacePath, actif, conversationId, demande, onglets }: Props) {
   const id = useId();
   const [moi, setMoi] = useState(false);
-  const [etat, setEtat] = useState<EtatNavigateur>(ETAT_VIDE);
+  const { liste, pret } = onglets;
+  const etat = etatActif(liste) ?? ETAT_VIDE;
+  const ongletActif = liste.actif;
   const [saisie, setSaisie] = useState("");
   const [edition, setEdition] = useState(false);
   const [appareil, setAppareil] = useState<AppareilId>("bureau");
@@ -55,7 +70,9 @@ export function OngletNavigateur({ workspacePath, actif, conversationId, demande
   const [avis, setAvis] = useState<{ genre: "info" | "erreur"; texte: string } | null>(null);
   const placeRef = useRef<HTMLDivElement>(null);
   const racineRef = useRef<HTMLDivElement>(null);
-  const derniereZone = useRef<Zone | null | undefined>(undefined);
+  const champRef = useRef<HTMLInputElement>(null);
+  const creation = useRef(false);
+  const derniereZone = useRef<{ onglet: string | null; zone: Zone | null } | undefined>(undefined);
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
 
@@ -67,13 +84,10 @@ export function OngletNavigateur({ workspacePath, actif, conversationId, demande
     };
   }, [id]);
 
-  // État de départ (vue déjà ouverte avant un nouveau montage) et événements.
+  // Événements de la page (l'état des onglets arrive par useOngletNavigateur).
   useEffect(() => {
     if (!moi) return;
-    let vivant = true;
-    void navigateurApi.etat().then((e) => vivant && e && setEtat(e)).catch(() => undefined);
     const arret = ecouterNavigateur({
-      etat: (e) => setEtat(e),
       choix: (element) => {
         setChoix(element);
         setVolet("element");
@@ -90,10 +104,7 @@ export function OngletNavigateur({ workspacePath, actif, conversationId, demande
         }
       },
     });
-    return () => {
-      vivant = false;
-      arret();
-    };
+    return () => arret();
   }, [moi, workspacePath]);
 
   useEffect(() => {
@@ -104,29 +115,63 @@ export function OngletNavigateur({ workspacePath, actif, conversationId, demande
     if (etat.refus) setAvis({ genre: "erreur", texte: `Lien non ouvert dans le navigateur intégré : ${etat.refus}` });
   }, [etat.refus]);
 
-  // Zoom de la page rendu à une vue recréée.
+  // Zoom de la page rendu à une vue recréée ou à l'onglet affiché.
   useEffect(() => {
-    if (etat.ouvert && zoomRef.current !== 1) void navigateurApi.zoom(zoomRef.current).catch(() => undefined);
-  }, [etat.ouvert]);
+    if (etat.ouvert && zoomRef.current !== 1) void navigateurApi.zoom(zoomRef.current, ongletActif).catch(() => undefined);
+  }, [etat.ouvert, ongletActif]);
+
+  // Autre onglet : on quitte l'édition de l'adresse, le Design Mode et l'élément choisi.
+  useEffect(() => {
+    setEdition(false);
+    setVolet((v) => (v === "element" ? "aucun" : v));
+  }, [ongletActif]);
+
+  // Nouvel onglet vide (bouton +, Ctrl+T) : la barre d'adresse prend le focus.
+  useEffect(() => {
+    if (onglets.focusAdresse && moi && actif) champRef.current?.focus();
+  }, [onglets.focusAdresse, moi, actif]);
 
   const aller = useCallback(async (adresse: string) => {
     if (!adresse.trim()) return;
     setAvis(null);
     try {
-      const url = await navigateurApi.aller(adresse);
+      const url = await navigateurApi.aller(adresse, ongletActif);
       setEdition(false);
       setSaisie(url);
     } catch (e) {
       setAvis({ genre: "erreur", texte: String(e) });
     }
-  }, []);
+  }, [ongletActif]);
 
-  // Lien du chat ou du terminal.
+  const nouvelOnglet = useCallback(
+    async (url?: string) => {
+      setAvis(null);
+      try {
+        await onglets.nouveau(url);
+      } catch (e) {
+        setAvis({ genre: "erreur", texte: String(e) });
+      }
+    },
+    [onglets],
+  );
+
+  // Lien du chat ou du terminal : dans l'onglet actif s'il est vide, sinon un nouvel onglet.
+  // Navigateur ouvert sans onglet : un onglet vide.
   useEffect(() => {
-    if (!demande || !moi || demande.n === demandeTraitee) return;
-    demandeTraitee = demande.n;
-    void aller(demande.url);
-  }, [demande, moi, aller]);
+    if (!moi || !pret) return;
+    if (demande && demande.n !== demandeTraitee) {
+      demandeTraitee = demande.n;
+      if (liste.onglets.length && pageVide(etatActif(liste))) void aller(demande.url);
+      else void nouvelOnglet(demande.url);
+      return;
+    }
+    if (!liste.onglets.length && !creation.current) {
+      creation.current = true;
+      void onglets.nouveau().catch(() => undefined).finally(() => {
+        creation.current = false;
+      });
+    }
+  }, [moi, pret, demande, liste, aller, nouvelOnglet, onglets]);
 
   const chargerPorts = useCallback(async () => {
     try {
@@ -159,10 +204,12 @@ export function OngletNavigateur({ workspacePath, actif, conversationId, demande
         zone = versLogique(page, loadUiZoom());
       }
     }
-    if (derniereZone.current !== undefined && memeZone(derniereZone.current, zone)) return;
-    derniereZone.current = zone;
-    void navigateurApi.placer(workspacePath, zone).then((e) => e && setEtat(e)).catch(() => undefined);
-  }, [moi, actif, accueil, appareil, zoom, workspacePath]);
+    const derniere = derniereZone.current;
+    if (derniere !== undefined && derniere.onglet === ongletActif && memeZone(derniere.zone, zone)) return;
+    derniereZone.current = { onglet: ongletActif, zone };
+    if (!ongletActif) return;
+    void navigateurApi.placer(workspacePath, zone, ongletActif).catch(() => undefined);
+  }, [moi, actif, accueil, appareil, zoom, workspacePath, ongletActif]);
 
   useEffect(() => {
     if (!moi) return;
@@ -200,7 +247,8 @@ export function OngletNavigateur({ workspacePath, actif, conversationId, demande
   // Onglet démonté (fermé, déplacé) : la vue native se cache.
   useEffect(
     () => () => {
-      if (derniereZone.current) void navigateurApi.placer(workspacePath, null).catch(() => undefined);
+      const derniere = derniereZone.current;
+      if (derniere?.zone && derniere.onglet) void navigateurApi.placer(workspacePath, null, derniere.onglet).catch(() => undefined);
       derniereZone.current = undefined;
     },
     [workspacePath],
@@ -209,18 +257,18 @@ export function OngletNavigateur({ workspacePath, actif, conversationId, demande
   const changerZoom = (sens: 1 | -1 | 0) => {
     const z = sens === 0 ? 1 : zoomVoisin(zoom, sens);
     setZoom(z);
-    void navigateurApi.zoom(z).catch(() => undefined);
+    void navigateurApi.zoom(z, ongletActif).catch(() => undefined);
   };
 
   const action = (a: "precedent" | "suivant" | "recharger" | "arreter" | "devtools") => {
     setAvis(null);
-    void navigateurApi.action(a).catch((e) => setAvis({ genre: "erreur", texte: String(e) }));
+    void navigateurApi.action(a, ongletActif).catch((e) => setAvis({ genre: "erreur", texte: String(e) }));
   };
 
   const basculerDesign = async () => {
     setAvis(null);
     try {
-      setEtat(await navigateurApi.design(!etat.design));
+      await navigateurApi.design(!etat.design, ongletActif);
     } catch (e) {
       setAvis({ genre: "erreur", texte: `Choisir un élément : ${String(e)}` });
     }
@@ -277,6 +325,12 @@ export function OngletNavigateur({ workspacePath, actif, conversationId, demande
   const enChargement = etat.chargement && !accueil;
   return (
     <div className="nav" ref={racineRef} data-design={etat.design ? "true" : "false"}>
+      <BarreOnglets
+        liste={liste}
+        onChanger={(o) => void onglets.changer(o).catch((e) => setAvis({ genre: "erreur", texte: String(e) }))}
+        onFermer={(o) => void onglets.fermer(o).catch((e) => setAvis({ genre: "erreur", texte: String(e) }))}
+        onNouveau={() => void nouvelOnglet()}
+      />
       <div className="nav__barre" role="toolbar" aria-label="Navigateur">
         <button type="button" className="nav__btn" onClick={() => action("precedent")} disabled={accueil} title="Précédent" aria-label="Précédent">
           <Icon icon="solar:arrow-left-linear" width={15} height={15} />
@@ -297,6 +351,7 @@ export function OngletNavigateur({ workspacePath, actif, conversationId, demande
         <form className="nav__adresse" onSubmit={soumettre} data-chargement={enChargement ? "true" : "false"}>
           <Icon icon="solar:global-linear" width={13} height={13} className="nav__adresse-icone" />
           <input
+            ref={champRef}
             className="nav__champ"
             aria-label="Adresse"
             placeholder="Adresse ou recherche (localhost:5173…)"
@@ -433,6 +488,81 @@ export function OngletNavigateur({ workspacePath, actif, conversationId, demande
           </aside>
         ) : null}
       </div>
+    </div>
+  );
+}
+
+/** Barre d'onglets : titre et icône du site, × (ou clic du milieu) pour fermer, + pour un nouvel onglet. */
+function BarreOnglets({
+  liste,
+  onChanger,
+  onFermer,
+  onNouveau,
+}: {
+  liste: ListeOnglets;
+  onChanger: (onglet: string) => void;
+  onFermer: (onglet: string) => void;
+  onNouveau: () => void;
+}) {
+  return (
+    <div className="nav__onglets" role="tablist" aria-label="Onglets du navigateur">
+      {liste.onglets.map((o) => {
+        const actif = o.onglet === liste.actif;
+        const titre = titreOnglet(o);
+        const icone = iconeSure(o.icone);
+        return (
+          <div
+            key={o.onglet}
+            role="tab"
+            tabIndex={actif ? 0 : -1}
+            aria-selected={actif}
+            className="nav__onglet"
+            data-onglet={o.onglet}
+            data-actif={actif ? "true" : "false"}
+            title={pageVide(o) ? titre : `${titre}\n${o.url}`}
+            onClick={() => !actif && onChanger(o.onglet)}
+            onMouseDown={(e) => {
+              if (e.button === 1) e.preventDefault();
+            }}
+            onAuxClick={(e) => {
+              if (e.button !== 1) return;
+              e.preventDefault();
+              onFermer(o.onglet);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onChanger(o.onglet);
+              }
+            }}
+          >
+            {o.chargement && !pageVide(o) ? (
+              <Icon icon="solar:refresh-linear" width={12} height={12} className="nav__onglet-icone nav__onglet-icone--charge" />
+            ) : icone ? (
+              <img src={icone} alt="" className="nav__onglet-icone" draggable={false} />
+            ) : (
+              <Icon icon="solar:global-linear" width={12} height={12} className="nav__onglet-icone" />
+            )}
+            <span className="nav__onglet-titre">{titre}</span>
+            <button
+              type="button"
+              className="nav__onglet-fermer"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.stopPropagation();
+                onFermer(o.onglet);
+              }}
+              title="Fermer l'onglet"
+              aria-label={`Fermer l'onglet ${titre}`}
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+          </div>
+        );
+      })}
+      <button type="button" className="nav__btn nav__onglet-nouveau" onClick={onNouveau} title="Nouvel onglet" aria-label="Nouvel onglet">
+        <Icon icon="solar:add-circle-linear" width={14} height={14} />
+      </button>
     </div>
   );
 }

@@ -22,6 +22,33 @@ if(!d||typeof d.prendre!=='function')return {actif:false,annule:false,choix:null
 pub(crate) const ARRET_DESIGN: &str = "JSON.stringify((function(){var d=window.__axecodeDesign;\
 if(d&&typeof d.arreter==='function')d.arreter();return {actif:false};})())";
 
+/// Icône du site : lancée après chaque chargement, elle range dans la page une petite
+/// image en `data:` (lien `rel=icon` en `data:`, sinon l'icône du même site lue par
+/// `fetch`, sans cookies) ; `ICONE_RELEVE` la relit ensuite.
+pub(crate) const ICONE_DEBUT: &str = r#"(function(){try{if(window.__axecodeIcone!==undefined)return 'deja';
+window.__axecodeIcone='';var l=document.querySelector('link[rel~="icon"],link[rel="shortcut icon"]');
+var h=l&&l.href?String(l.href):(location.protocol.indexOf('http')===0?location.origin+'/favicon.ico':'');
+if(/^data:image\//.test(h)){window.__axecodeIcone=h.length<90000?h:'';return 'data';}
+if(!h||h.indexOf(location.origin+'/')!==0)return 'aucune';
+fetch(h,{credentials:'omit'}).then(function(r){return r.ok?r.blob():null;}).then(function(b){
+if(!b||b.size>60000||!/^image\//.test(b.type||''))return;var f=new FileReader();
+f.onload=function(){window.__axecodeIcone=String(f.result||'');};f.readAsDataURL(b);}).catch(function(){});
+return 'lancee';}catch(e){return 'erreur';}})()"#;
+
+pub(crate) const ICONE_RELEVE: &str = "(function(){try{return String(window.__axecodeIcone||'');}catch(e){return '';}})()";
+
+/// Décode la réponse de `ICONE_RELEVE` : l'icône si elle est déjà là et valable.
+pub(crate) fn lire_icone(brut: &str) -> Option<String> {
+    let mut texte = brut.trim().to_string();
+    for _ in 0..2 {
+        match serde_json::from_str::<Value>(&texte) {
+            Ok(Value::String(s)) => texte = s,
+            _ => break,
+        }
+    }
+    super::etat::icone_valide(&texte).then_some(texte)
+}
+
 /// Fonctions de la bibliothèque que l'agent peut appeler.
 const FONCTIONS: [&str; 6] = ["lire", "cliquer", "remplir", "touche", "trouver", "resume"];
 
@@ -149,6 +176,17 @@ pub(crate) fn lire_releve(brut: &str) -> Result<Releve, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn icone_relevee() {
+        let png = "data:image/png;base64,iVBORw0KGgo=";
+        assert_eq!(lire_icone(&json!(png).to_string()).as_deref(), Some(png));
+        assert_eq!(lire_icone(&json!(json!(png).to_string()).to_string()).as_deref(), Some(png), "double encodage");
+        assert_eq!(lire_icone("\"\""), None);
+        assert_eq!(lire_icone("null"), None);
+        assert_eq!(lire_icone(&json!("data:text/html;base64,PGI+").to_string()), None);
+        assert!(ICONE_DEBUT.contains("credentials:'omit'"));
+    }
 
     #[test]
     fn appel_connu_seulement() {

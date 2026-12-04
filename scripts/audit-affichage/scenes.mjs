@@ -1065,6 +1065,14 @@ export const SCENES = [
   { id: "navigateur-ports", sim: { navigateur: { url: "http://localhost:5173/", titre: "Tableau de bord — démo" } }, stockage: () => colonnes([ids(1)]),
     cliquer: [".titlebar__btn[data-bouton='navigateur']", ".nav__barre [data-action='ports']"],
     temoins: ["sel:.nav__volet .nav__port[data-port='3000']", "sel:.nav__volet .nav__port[data-port='8000'] .nav__bouton"] },
+  // onglets du navigateur : trois onglets (icônes de site, titre ou adresse), l'actif est vide (serveurs du dossier).
+  // Sans pilote (capture firefox) : « demande » ouvre l'onglet Navigateur comme l'agent.
+  { id: "navigateur-onglets", sim: { ouvrirEspace: true, navigateur: { demande: true, actif: 2, onglets: [
+      { url: "http://localhost:5173/", titre: "Tableau de bord — démo", icone: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAxNiAxNic+PHJlY3Qgd2lkdGg9JzE2JyBoZWlnaHQ9JzE2JyByeD0nNCcgZmlsbD0nIzI1NjNlYicvPjxwYXRoIGQ9J001IDRoM2E0IDQgMCAwIDEgMCA4SDV6JyBmaWxsPScjZmZmJy8+PC9zdmc+" },
+      { url: "https://docs.rs/tauri/latest/tauri/", titre: "tauri - Rust", icone: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAxNiAxNic+PGNpcmNsZSBjeD0nOCcgY3k9JzgnIHI9JzgnIGZpbGw9JyNlNTUzMWEnLz48cGF0aCBkPSdNNCA1aDVhMiAyIDAgMCAxIDAgNEg2djNINHpNNiA3aDMnIGZpbGw9JyNmZmYnLz48L3N2Zz4=" },
+      {},
+    ] } }, stockage: () => colonnes([ids(1)]),
+    temoins: ["sel:.nav__onglets .nav__onglet[data-actif='true']", "sel:.nav__onglet img.nav__onglet-icone", "sel:.nav__onglet-nouveau", "sel:.nav__accueil .nav__port[data-port='5173']"] },
   { id: "reglages-navigateur", sim: {}, stockage: () => colonnes([ids(1)]), reglages: true,
     clics: [".settings-pane__nav-item[data-section='navigateur']"],
     temoins: ["sel:.nav-reglages__choix[data-mode='local'] input:checked", "sel:.nav-reglages__choix[data-mode='systeme']"] },

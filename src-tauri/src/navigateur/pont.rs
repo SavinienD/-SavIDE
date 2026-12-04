@@ -140,7 +140,7 @@ where
 /// Délai d'attente du service pour une méthode (ouvrir attend le chargement de la page).
 fn delai_pour(methode: &str) -> Duration {
     match methode {
-        "ouvrir" => Duration::from_secs(45),
+        "ouvrir" | "nouvel_onglet" => Duration::from_secs(45),
         "capture" => Duration::from_secs(35),
         _ => Duration::from_secs(25),
     }
@@ -215,18 +215,21 @@ fn chaine<'a>(params: &'a Value, cle: &str) -> Result<&'a str, String> {
 }
 
 /// Appelle une fonction de la bibliothèque de la page et rend sa valeur décodée.
-async fn dans_la_page(app: &AppHandle, fenetre: &str, fonction: &str, arguments: Vec<Value>) -> Result<Value, String> {
-    if !etat::lire(fenetre).ouvert {
-        return Err("le navigateur intégré n'est pas ouvert : appelez d'abord navigateur.ouvrir(url)".into());
+async fn dans_la_page(app: &AppHandle, cle: &str, fonction: &str, arguments: Vec<Value>) -> Result<Value, String> {
+    if !etat::lire(cle).ouvert {
+        return Err(PAS_OUVERT.into());
     }
     let script = page::appel(fonction, &arguments)?;
-    page::decoder(&super::evaluer(app, fenetre, script, Duration::from_secs(15)).await?)
+    page::decoder(&super::evaluer(app, cle, script, Duration::from_secs(15)).await?)
 }
 
-/// Ajoute l'adresse et le titre courants à une réponse d'action (la page a pu changer).
-fn avec_page(mut valeur: Value, fenetre: &str) -> Value {
-    let e = etat::lire(fenetre);
+const PAS_OUVERT: &str = "le navigateur intégré n'est pas ouvert : appelez d'abord navigateur.ouvrir(url)";
+
+/// Ajoute l'onglet, l'adresse et le titre courants à une réponse d'action (la page a pu changer).
+fn avec_page(mut valeur: Value, cle: &str) -> Value {
+    let e = etat::lire(cle);
     if let Some(objet) = valeur.as_object_mut() {
+        objet.insert("onglet".into(), json!(e.onglet));
         objet.insert("url".into(), json!(e.url));
         objet.insert("titre".into(), json!(e.titre));
         objet.insert("chargement".into(), json!(e.chargement));
@@ -234,66 +237,119 @@ fn avec_page(mut valeur: Value, fenetre: &str) -> Value {
     valeur
 }
 
-/// Côté appli : une requête de l'agent du dossier `espace`.
+/// Liste des onglets pour l'agent : id, titre, adresse, actif.
+fn onglets_pour_agent(fenetre: &str) -> Value {
+    let l = etat::liste(fenetre);
+    let onglets: Vec<Value> = l
+        .onglets
+        .iter()
+        .map(|p| json!({"id": p.onglet, "titre": p.titre, "url": p.url, "actif": l.actif.as_deref() == Some(p.onglet.as_str())}))
+        .collect();
+    json!({"onglets": onglets, "actif": l.actif})
+}
+
+/// Paramètre facultatif `onglet` (texte non vide).
+fn onglet_vise(params: &Value) -> Option<&str> {
+    params.get("onglet").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Côté appli : une requête de l'agent du dossier `espace`. Les actions sur la page visent
+/// l'onglet actif, ou `params.onglet` (sans le montrer à l'écran).
 async fn traiter(app: &AppHandle, methode: &str, espace: &str, params: Value) -> Result<Value, String> {
     let connues: Vec<String> = app.webview_windows().keys().cloned().collect();
     let fenetre = etat::fenetre_pour(espace, &connues).ok_or_else(|| "aucune fenêtre de l'appli n'est ouverte".to_string())?;
     match methode {
+        "onglets" => Ok(onglets_pour_agent(&fenetre)),
+        "nouvel_onglet" => {
+            let url = params.get("url").and_then(Value::as_str);
+            super::demander_onglet(app, &fenetre);
+            let id = super::nouvel_onglet(app, &fenetre, url, true).await?;
+            let cle = etat::cle(&fenetre, &id);
+            if url.is_some_and(|u| !u.trim().is_empty()) {
+                super::attendre_chargement(&cle, Duration::from_secs(25)).await;
+            }
+            Ok(avec_page(json!({"ok": true}), &cle))
+        }
+        "changer_onglet" => {
+            let id = chaine(&params, "id")?;
+            super::changer_onglet(app, &fenetre, id).await?;
+            super::demander_onglet(app, &fenetre);
+            Ok(avec_page(json!({"ok": true}), &etat::cle(&fenetre, id)))
+        }
+        "fermer_onglet" => {
+            super::fermer_onglet(app, &fenetre, chaine(&params, "id")?).await?;
+            Ok(onglets_pour_agent(&fenetre))
+        }
         "ouvrir" => {
             let url = adresse::normaliser(chaine(&params, "url")?)?;
-            if !etat::lire(&fenetre).ouvert {
-                super::assurer_vue(app, &fenetre, "about:blank").await?;
+            let cle = super::cle_onglet(&fenetre, onglet_vise(&params))?;
+            if !etat::lire(&cle).ouvert {
+                super::assurer_vue(app, &cle, "about:blank").await?;
             }
+            etat::diffuser(app, &fenetre);
             super::demander_onglet(app, &fenetre);
-            super::aller(app, &fenetre, &url).await?;
-            super::attendre_chargement(&fenetre, Duration::from_secs(25)).await;
-            Ok(avec_page(json!({"ok": true}), &fenetre))
+            super::aller(app, &cle, &url).await?;
+            super::attendre_chargement(&cle, Duration::from_secs(25)).await;
+            Ok(avec_page(json!({"ok": true}), &cle))
         }
-        "etat" => serde_json::to_value(etat::lire(&fenetre)).map_err(texte),
+        "etat" => serde_json::to_value(etat::lire(&super::cle_existante(&fenetre, onglet_vise(&params))?)).map_err(texte),
         "lire" => {
+            let cle = super::cle_existante(&fenetre, onglet_vise(&params))?;
             let options = params.get("options").cloned().unwrap_or_else(|| json!({}));
-            dans_la_page(app, &fenetre, "lire", vec![options]).await
+            let mut page = dans_la_page(app, &cle, "lire", vec![options]).await?;
+            if let Some(objet) = page.as_object_mut() {
+                objet.insert("onglet".into(), json!(etat::separer(&cle).1));
+            }
+            Ok(page)
         }
         "cliquer" => {
-            let reponse = dans_la_page(app, &fenetre, "cliquer", vec![json!(chaine(&params, "ref")?)]).await?;
-            super::attendre_chargement(&fenetre, Duration::from_secs(5)).await;
-            Ok(avec_page(reponse, &fenetre))
+            let cle = super::cle_existante(&fenetre, onglet_vise(&params))?;
+            let reponse = dans_la_page(app, &cle, "cliquer", vec![json!(chaine(&params, "ref")?)]).await?;
+            super::attendre_chargement(&cle, Duration::from_secs(5)).await;
+            Ok(avec_page(reponse, &cle))
         }
         "remplir" => {
+            let cle = super::cle_existante(&fenetre, onglet_vise(&params))?;
             let texte_saisi = params.get("texte").and_then(Value::as_str).unwrap_or("");
-            dans_la_page(app, &fenetre, "remplir", vec![json!(chaine(&params, "ref")?), json!(texte_saisi)]).await
+            let reponse = dans_la_page(app, &cle, "remplir", vec![json!(chaine(&params, "ref")?), json!(texte_saisi)]).await?;
+            Ok(avec_page(reponse, &cle))
         }
         "touche" => {
+            let cle = super::cle_existante(&fenetre, onglet_vise(&params))?;
             let nom = chaine(&params, "nom")?;
             #[cfg(windows)]
             if let Some([appui, relache]) = capture::evenements_touche(nom) {
                 // Vraie touche (évènements « de confiance ») par le protocole de WebView2.
-                if capture::cdp(app, &fenetre, "Input.dispatchKeyEvent", appui).await.is_ok()
-                    && capture::cdp(app, &fenetre, "Input.dispatchKeyEvent", relache).await.is_ok()
+                if capture::cdp(app, &cle, "Input.dispatchKeyEvent", appui).await.is_ok()
+                    && capture::cdp(app, &cle, "Input.dispatchKeyEvent", relache).await.is_ok()
                 {
-                    super::attendre_chargement(&fenetre, Duration::from_secs(5)).await;
-                    return Ok(avec_page(json!({"ok": true}), &fenetre));
+                    super::attendre_chargement(&cle, Duration::from_secs(5)).await;
+                    return Ok(avec_page(json!({"ok": true}), &cle));
                 }
             }
-            let reponse = dans_la_page(app, &fenetre, "touche", vec![json!(nom)]).await?;
-            super::attendre_chargement(&fenetre, Duration::from_secs(5)).await;
-            Ok(avec_page(reponse, &fenetre))
+            let reponse = dans_la_page(app, &cle, "touche", vec![json!(nom)]).await?;
+            super::attendre_chargement(&cle, Duration::from_secs(5)).await;
+            Ok(avec_page(reponse, &cle))
         }
-        "trouver" => dans_la_page(app, &fenetre, "trouver", vec![json!(chaine(&params, "cible")?)]).await,
+        "trouver" => {
+            let cle = super::cle_existante(&fenetre, onglet_vise(&params))?;
+            dans_la_page(app, &cle, "trouver", vec![json!(chaine(&params, "cible")?)]).await
+        }
         "capture" => {
             let chemin = PathBuf::from(chaine(&params, "chemin")?);
             if !chemin.is_absolute() {
                 return Err("chemin de capture absolu attendu".into());
             }
-            if !etat::lire(&fenetre).ouvert {
-                return Err("le navigateur intégré n'est pas ouvert : appelez d'abord navigateur.ouvrir(url)".into());
+            let cle = super::cle_existante(&fenetre, onglet_vise(&params))?;
+            if !etat::lire(&cle).ouvert {
+                return Err(PAS_OUVERT.into());
             }
-            let png = capture::png(app, &fenetre).await?;
+            let png = capture::png(app, &cle).await?;
             if let Some(parent) = chemin.parent() {
                 std::fs::create_dir_all(parent).map_err(texte)?;
             }
             std::fs::write(&chemin, &png).map_err(|e| format!("{} : {e}", chemin.display()))?;
-            Ok(json!({"chemin": chemin.display().to_string(), "octets": png.len()}))
+            Ok(json!({"chemin": chemin.display().to_string(), "octets": png.len(), "onglet": etat::separer(&cle).1}))
         }
         autre => Err(format!("méthode inconnue du navigateur intégré : {autre}")),
     }
@@ -374,6 +430,33 @@ mod tests {
         ecrire_fichier(&chemin, &FichierPont { port: port_libre, jeton, pid: 1 }).unwrap();
         assert_eq!(appeler_avec(&chemin, "lire", "/p", json!({})).await.unwrap_err(), INDISPONIBLE);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn onglet_vise_facultatif() {
+        assert_eq!(onglet_vise(&json!({"onglet": " o2 "})), Some("o2"));
+        assert_eq!(onglet_vise(&json!({"onglet": ""})), None);
+        assert_eq!(onglet_vise(&json!({})), None);
+        assert_eq!(delai_pour("nouvel_onglet"), Duration::from_secs(45));
+    }
+
+    #[test]
+    fn onglets_vus_par_l_agent() {
+        let f = "axecode-window-test-pont";
+        etat::oublier_fenetre(f);
+        let a = etat::ajouter(f, "https://exemple.fr/", None, true).unwrap();
+        let b = etat::ajouter(f, "", None, false).unwrap();
+        assert_eq!(
+            onglets_pour_agent(f),
+            json!({"onglets": [
+                {"id": a, "titre": "", "url": "https://exemple.fr/", "actif": true},
+                {"id": b, "titre": "", "url": "", "actif": false},
+            ], "actif": a})
+        );
+        assert_eq!(super::super::cle_onglet(f, None).unwrap(), etat::cle(f, &a));
+        assert_eq!(super::super::cle_onglet(f, Some(&b)).unwrap(), etat::cle(f, &b));
+        assert!(super::super::cle_onglet(f, Some("o404")).unwrap_err().contains("navigateur.onglets()"));
+        etat::oublier_fenetre(f);
     }
 
     #[test]

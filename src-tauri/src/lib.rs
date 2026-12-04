@@ -423,6 +423,11 @@ pub fn run() {
             navigateur::navigateur_etat,
             navigateur::navigateur_design,
             navigateur::navigateur_ports,
+            navigateur::navigateur_restaurer, // onglets du navigateur
+            navigateur::navigateur_onglets,
+            navigateur::navigateur_nouvel_onglet,
+            navigateur::navigateur_changer_onglet,
+            navigateur::navigateur_fermer_onglet,
             voix::voix_transcrire, // voix
             voix::voix_annuler,
             voix::voix_etat,

@@ -1,4 +1,5 @@
-//! Vue web native du navigateur intégré : une par fenêtre de l'appli, créée avec wry
+//! Vues web natives du navigateur intégré : une par onglet (clé `etat::cle(fenetre,
+//! onglet)`), créées avec wry
 //! directement (pas une vue Tauri). La page n'a donc ni `__TAURI__`, ni protocole
 //! `ipc://`, ni aucune commande de l'appli : rien à appeler, quoi qu'elle charge.
 //!
@@ -6,6 +7,9 @@
 //!   de la page de l'appli, à l'endroit de l'onglet (coordonnées logiques).
 //! - Linux : la boîte GTK de la fenêtre passe dans un `gtk::Overlay` ; la vue est
 //!   mise dans un `gtk::Fixed` posé au-dessus (X11 et Wayland).
+//!
+//! Seule la vue de l'onglet affiché est visible ; les autres sont cachées et gardent
+//! leur page (formulaires, défilement, historique).
 //!
 //! Une vue wry ne se touche que sur le fil principal (`mod.rs::sur_le_fil_principal`).
 //! Les rappels de la vue (chargement, titre, téléchargements) ne touchent jamais au
@@ -34,18 +38,18 @@ thread_local! {
     static CONTEXTE: RefCell<Option<WebContext>> = const { RefCell::new(None) };
 }
 
-/// Fil principal seulement.
-pub(crate) fn avec<T>(fenetre: &str, f: impl FnOnce(&Vue) -> T) -> Option<T> {
-    VUES.with(|v| v.borrow().get(fenetre).map(f))
+/// Fil principal seulement (`cle` : `etat::cle(fenetre, onglet)`).
+pub(crate) fn avec<T>(cle: &str, f: impl FnOnce(&Vue) -> T) -> Option<T> {
+    VUES.with(|v| v.borrow().get(cle).map(f))
 }
 
-pub(crate) fn existe(fenetre: &str) -> bool {
-    VUES.with(|v| v.borrow().contains_key(fenetre))
+pub(crate) fn existe(cle: &str) -> bool {
+    VUES.with(|v| v.borrow().contains_key(cle))
 }
 
 /// Retire la vue du registre ; elle est détruite hors de l'emprunt (fil principal).
-pub(crate) fn detruire(fenetre: &str) -> bool {
-    let vue = VUES.with(|v| v.borrow_mut().remove(fenetre));
+pub(crate) fn detruire(cle: &str) -> bool {
+    let vue = VUES.with(|v| v.borrow_mut().remove(cle));
     let existait = vue.is_some();
     if let Some(vue) = vue {
         let _ = vue.webview.set_visible(false);
@@ -54,9 +58,47 @@ pub(crate) fn detruire(fenetre: &str) -> bool {
     existait
 }
 
+/// Clés des vues d'une fenêtre.
+pub(crate) fn cles_de(fenetre: &str) -> Vec<String> {
+    VUES.with(|v| v.borrow().keys().filter(|c| etat::separer(c).0 == fenetre).cloned().collect())
+}
+
+/// Détruit toutes les vues d'une fenêtre ; rend leurs clés.
+pub(crate) fn detruire_fenetre(fenetre: &str) -> Vec<String> {
+    let cles = cles_de(fenetre);
+    for c in &cles {
+        detruire(c);
+    }
+    cles
+}
+
+/// Cache les vues de la fenêtre, sauf celle de `garder`.
+pub(crate) fn cacher_autres(fenetre: &str, garder: Option<&str>) {
+    for c in cles_de(fenetre) {
+        if Some(c.as_str()) != garder {
+            avec(&c, |vue| vue.webview.set_visible(false));
+        }
+    }
+}
+
 fn texte(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
+
+/// Adresse « de service » par laquelle la page signale un raccourci d'onglet : elle n'est
+/// jamais chargée (le gestionnaire de navigation la refuse et agit).
+pub(crate) const SCHEMA_RACCOURCI: &str = "axecode-onglet://";
+
+/// Installé dans chaque page (cadre principal) : les raccourcis d'onglets tapés pendant
+/// que la page a le clavier (sinon ils n'arriveraient jamais à l'appli). Au pire, une page
+/// peut ainsi ouvrir, fermer ou changer d'onglet : rien d'autre.
+const SCRIPT_RACCOURCIS: &str = r#"(function(){try{if(window.top!==window)return;
+window.addEventListener('keydown',function(e){if(!(e.ctrlKey||e.metaKey)||e.altKey)return;
+var k=String(e.key||'').toLowerCase(),a=null;
+if(k==='t'&&!e.shiftKey)a='nouveau';else if(k==='w'&&!e.shiftKey)a='fermer';
+else if(k==='tab'&&e.ctrlKey)a=e.shiftKey?'precedent':'suivant';
+if(!a)return;e.preventDefault();e.stopPropagation();
+try{window.location.href='axecode-onglet://'+a;}catch(x){}},true);}catch(x){}})();"#;
 
 fn rect(zone: Zone) -> Rect {
     Rect {
@@ -119,8 +161,8 @@ fn decalage_linux(fixe: &gtk::Fixed) -> (i32, i32) {
 }
 
 /// Pose la vue sur `zone` (coordonnées logiques de la fenêtre) ou la cache (`None`).
-pub(crate) fn placer(fenetre: &str, zone: Option<Zone>) -> Result<(), String> {
-    avec(fenetre, |vue| {
+pub(crate) fn placer(cle: &str, zone: Option<Zone>) -> Result<(), String> {
+    avec(cle, |vue| {
         let Some(zone) = zone else {
             return vue.webview.set_visible(false).map_err(texte);
         };
@@ -140,9 +182,9 @@ pub(crate) fn placer(fenetre: &str, zone: Option<Zone>) -> Result<(), String> {
     .unwrap_or_else(|| Err("le navigateur intégré n'est pas ouvert dans cette fenêtre".into()))
 }
 
-/// Crée la vue de `fenetre` (fil principal), cachée si `zone` est absente.
-pub(crate) fn creer(app: &AppHandle, fenetre: &WebviewWindow, url: &str, zone: Option<Zone>) -> Result<(), String> {
-    let label = fenetre.label().to_string();
+/// Crée la vue de l'onglet `cle` de `fenetre` (fil principal), cachée si `zone` est absente.
+pub(crate) fn creer(app: &AppHandle, fenetre: &WebviewWindow, cle: &str, url: &str, zone: Option<Zone>) -> Result<(), String> {
+    let label = cle.to_string();
     if existe(&label) {
         return Ok(());
     }
@@ -179,7 +221,14 @@ fn construire(app: &AppHandle, fenetre: &WebviewWindow, label: &str, contexte: &
             .with_hotkeys_zoom(false)
             .with_focused(false)
             .with_background_color((255, 255, 255, 255))
+            .with_initialization_script_for_main_only(SCRIPT_RACCOURCIS, true)
             .with_navigation_handler(move |cible: String| {
+                // Ctrl+T / Ctrl+W / Ctrl+Tab tapés dans la page (script ci-dessous).
+                if let Some(action) = cible.strip_prefix(SCHEMA_RACCOURCI) {
+                    let (app, cle, action) = (a1.clone(), l1.clone(), action.trim_end_matches('/').to_string());
+                    let _ = a1.run_on_main_thread(move || super::raccourci_page(&app, &cle, &action));
+                    return false;
+                }
                 let permis = adresse::navigation_autorisee(&cible);
                 if !permis {
                     etat::refus(&a1, &l1, &cible);
@@ -187,19 +236,22 @@ fn construire(app: &AppHandle, fenetre: &WebviewWindow, label: &str, contexte: &
                 permis
             })
             .with_new_window_req_handler(move |cible: String, _| {
-                // Fenêtre surgissante ou lien « nouvel onglet » : dans la même vue.
+                // Fenêtre surgissante, lien « nouvel onglet » ou clic du milieu : un nouvel
+                // onglet, juste après celui-ci.
                 if adresse::navigation_autorisee(&cible) {
-                    let fenetre = l2.clone();
-                    let _ = a2.run_on_main_thread(move || {
-                        avec(&fenetre, |vue| vue.webview.load_url(&cible));
-                    });
+                    let (app, cle) = (a2.clone(), l2.clone());
+                    let _ = a2.run_on_main_thread(move || super::onglet_depuis_page(&app, &cle, &cible));
                 } else {
                     etat::refus(&a2, &l2, &cible);
                 }
                 NewWindowResponse::Deny
             })
             .with_on_page_load_handler(move |evenement, cible| {
-                etat::page_chargee(&a3, &l3, matches!(evenement, PageLoadEvent::Finished), cible);
+                let fini = matches!(evenement, PageLoadEvent::Finished);
+                etat::page_chargee(&a3, &l3, fini, cible);
+                if fini {
+                    super::chercher_icone(&a3, &l3);
+                }
             })
             .with_document_title_changed_handler(move |titre| etat::titre(&a4, &l4, titre))
             .with_download_started_handler(move |source: String, chemin: &mut PathBuf| {

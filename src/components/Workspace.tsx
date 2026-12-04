@@ -3095,7 +3095,7 @@ export function Workspace({
     rechercheFichiers: () => setFileSearchOpen(true),
     rechercherMac: () => setFileSearchOpen(true),
     // Vue sans dossier : le champ « nom » est dans la barre latérale, on la rouvre.
-    nouvelleConversation: () => { if (layout === "chat") setGaucheReduite(false); startCreate(); },
+    nouvelleConversation: (e) => { if (navigateur.raccourci("nouveau", e)) return; if (layout === "chat") setGaucheReduite(false); startCreate(); }, // Ctrl+T dans le navigateur : nouvel onglet de page
     ongletSuivant: () => {
       if (tabs.length) activateFileTab((Math.max(activeTabIndex, -1) + 1) % tabs.length);
     },
@@ -3103,8 +3103,8 @@ export function Workspace({
       if (tabs.length) activateFileTab((Math.max(activeTabIndex, 0) - 1 + tabs.length) % tabs.length);
     },
     // Ctrl+Tab / Ctrl+Maj+Tab : onglets de la zone qui a le focus (terminaux : TerminalPanel).
-    conversationSuivante: (e) => ongletVoisin(e, 1),
-    conversationPrecedente: (e) => ongletVoisin(e, -1),
+    conversationSuivante: (e) => (navigateur.raccourci("suivant", e) ? undefined : ongletVoisin(e, 1)), // onglets de pages si le navigateur a le focus
+    conversationPrecedente: (e) => (navigateur.raccourci("precedent", e) ? undefined : ongletVoisin(e, -1)),
     settings: () => openSettings(),
     accueil: () => onSwitchWorkspace(),
     pousserCloud: () => void pousserDossierCloud(),

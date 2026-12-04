@@ -20,13 +20,17 @@ def hote(monkeypatch):
         return r if r is not None else {}
 
     monkeypatch.setattr(bridge, "call", faux)
-    navigateur._dernier.update(url=None, lignes=[])
+    navigateur._derniers.clear()
     return vus, reponses
 
 
 def test_dans_les_modules():
     assert "navigateur" in MODULES
-    assert navigateur.__all__ == ["ouvrir", "lire", "cliquer", "remplir", "touche", "attendre", "capture"]
+    assert navigateur.__all__ == [
+        "ouvrir", "lire", "cliquer", "remplir", "touche", "attendre", "capture",
+        "onglets", "nouvel_onglet", "changer_onglet", "fermer_onglet",
+    ]
+    assert "onglets" in navigateur.__doc__.splitlines()[0]
 
 
 def test_ouvrir(hote):
@@ -99,3 +103,76 @@ def test_capture(hote, tmp_path, monkeypatch):
     rep["navigateur.capture"] = lambda p: {"chemin": p["chemin"], "octets": 10}
     assert navigateur.capture("sorties/page.png") == str(tmp_path / "sorties" / "page.png")
     assert vus[-1] == ("navigateur.capture", {"chemin": str(tmp_path / "sorties" / "page.png")})
+
+
+def test_onglets_liste_et_gestion(hote):
+    vus, rep = hote
+    rep["navigateur.onglets"] = [
+        {"onglets": [], "actif": None},
+        {"onglets": [
+            {"id": "o1", "titre": "Démo", "url": "http://localhost:5173/", "actif": False},
+            {"id": "o2", "titre": "", "url": "", "actif": True},
+        ], "actif": "o2"},
+    ]
+    assert navigateur.onglets().startswith("(aucun onglet")
+    assert navigateur.onglets().splitlines() == [
+        "  o1 · Démo — http://localhost:5173/",
+        "* o2 · (sans titre) — (vide)",
+    ]
+    rep["navigateur.nouvel_onglet"] = [
+        {"ok": True, "onglet": "o3", "url": "", "titre": "", "chargement": False},
+        {"ok": True, "onglet": "o4", "url": "https://docs.rs/", "titre": "Docs.rs", "chargement": True},
+    ]
+    assert navigateur.nouvel_onglet() == "Nouvel onglet o3 (vide)"
+    assert navigateur.nouvel_onglet("docs.rs") == "Onglet o4 · Page : Docs.rs — https://docs.rs/ (chargement encore en cours)"
+    rep["navigateur.changer_onglet"] = {"ok": True, "onglet": "o1", "url": "http://localhost:5173/", "titre": "Démo"}
+    assert navigateur.changer_onglet(" o1 ") == "Onglet o1 · Page : Démo — http://localhost:5173/"
+    rep["navigateur.fermer_onglet"] = {"onglets": [{"id": "o1", "titre": "Démo", "url": "http://localhost:5173/", "actif": True}], "actif": "o1"}
+    assert navigateur.fermer_onglet("o4") == "Onglet o4 fermé.\n* o1 · Démo — http://localhost:5173/"
+    assert [v for v in vus if v[0] != "navigateur.onglets"] == [
+        ("navigateur.nouvel_onglet", {}),
+        ("navigateur.nouvel_onglet", {"url": "docs.rs"}),
+        ("navigateur.changer_onglet", {"id": "o1"}),
+        ("navigateur.fermer_onglet", {"id": "o4"}),
+    ]
+
+
+def test_onglet_vise_sans_le_changer(hote, tmp_path, monkeypatch):
+    vus, rep = hote
+    monkeypatch.setenv("AXECODE_WORKSPACE", str(tmp_path))
+    rep["navigateur.ouvrir"] = {"ok": True, "onglet": "o2", "url": "http://b/", "titre": "B"}
+    rep["navigateur.lire"] = lambda p: {"onglet": p.get("onglet", "o1"), "url": "http://b/", "titre": "B", "lignes": ["x"]}
+    rep["navigateur.cliquer"] = {"ok": True, "element": "lien", "onglet": "o2", "url": "http://b/", "titre": "B"}
+    rep["navigateur.trouver"] = {"trouve": True}
+    rep["navigateur.capture"] = lambda p: {"chemin": p["chemin"], "octets": 1, "onglet": p.get("onglet")}
+    navigateur.ouvrir("http://b/", onglet="o2")
+    navigateur.lire(onglet="o2")
+    navigateur.cliquer("e1", onglet="o2")
+    navigateur.remplir("e2", "x", onglet="o2")
+    navigateur.touche("Entrée", onglet="o2")
+    assert navigateur.attendre("x", onglet="o2") is True
+    navigateur.capture("p.png", onglet="o2")
+    navigateur.lire(onglet="")
+    assert [v[1].get("onglet") for v in vus] == ["o2"] * 7 + [None], "onglet vide = onglet actif"
+
+
+def test_delta_par_onglet(hote):
+    vus, rep = hote
+    pages = {"o1": ["a"], "o2": ["b"]}
+    rep["navigateur.lire"] = lambda p: {"onglet": p.get("onglet", "o1"), "url": "http://x/", "titre": "", "lignes": pages[p.get("onglet", "o1")]}
+    navigateur.lire()
+    navigateur.lire(onglet="o2")
+    assert navigateur.lire(delta=True) == "Page : http://x/\n(aucun changement)", "o2 lu entre-temps n'efface pas o1"
+    pages["o2"] = ["b", "c"]
+    assert navigateur.lire(delta=True, onglet="o2").splitlines()[-1] == "+ c"
+
+
+def test_attendre_onglet_ferme(hote):
+    vus, rep = hote
+
+    def absent(p):
+        raise bridge.HostError("navigateur.trouver : onglet « o9 » introuvable : voir navigateur.onglets()")
+
+    rep["navigateur.trouver"] = absent
+    with pytest.raises(bridge.HostError):
+        navigateur.attendre("x", timeout=5, onglet="o9")

@@ -6,9 +6,13 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type EtatNavigateur = {
   fenetre: string;
+  /** Identifiant de l'onglet (« o1 », « o2 »…), vide hors onglet. */
+  onglet: string;
   ouvert: boolean;
   url: string;
   titre: string;
+  /** Icône du site (`data:image/…`), vide si aucune. */
+  icone: string;
   chargement: boolean;
   pret: boolean;
   design: boolean;
@@ -30,6 +34,9 @@ export type ElementChoisi = {
   attributs: Record<string, string>;
 };
 
+/** Les onglets du navigateur d'une fenêtre, dans l'ordre de la barre. */
+export type ListeOnglets = { fenetre: string; actif: string | null; onglets: EtatNavigateur[] };
+
 export type PortOuvert = { port: number; adresse: string; pid: number; processus: string; url: string };
 
 /** Rectangle de l'onglet en pixels logiques de la fenêtre (CSS × zoom de l'interface). */
@@ -39,24 +46,34 @@ export type ActionNavigateur = "precedent" | "suivant" | "recharger" | "arreter"
 
 export const ETAT_VIDE: EtatNavigateur = {
   fenetre: "",
+  onglet: "",
   ouvert: false,
   url: "",
   titre: "",
+  icone: "",
   chargement: false,
   pret: false,
   design: false,
   refus: null,
 };
 
+export const LISTE_VIDE: ListeOnglets = { fenetre: "", actif: null, onglets: [] };
+
+// `onglet` absent (null) = onglet actif de la fenêtre.
 export const navigateurApi = {
-  enregistrer: (espace: string) => invoke<EtatNavigateur>("navigateur_enregistrer", { espace }),
-  placer: (espace: string, zone: Zone | null) => invoke<EtatNavigateur>("navigateur_placer", { espace, zone }),
-  aller: (adresse: string) => invoke<string>("navigateur_aller", { adresse }),
-  action: (action: ActionNavigateur) => invoke<void>("navigateur_action", { action }),
-  zoom: (facteur: number) => invoke<number>("navigateur_zoom", { facteur }),
-  fermer: () => invoke<EtatNavigateur>("navigateur_fermer"),
-  etat: () => invoke<EtatNavigateur>("navigateur_etat"),
-  design: (actif: boolean) => invoke<EtatNavigateur>("navigateur_design", { actif }),
+  enregistrer: (espace: string) => invoke<ListeOnglets>("navigateur_enregistrer", { espace }),
+  restaurer: (espace: string, urls: string[], actif: number) => invoke<ListeOnglets>("navigateur_restaurer", { espace, urls, actif }),
+  onglets: () => invoke<ListeOnglets>("navigateur_onglets"),
+  nouvelOnglet: (adresse?: string) => invoke<ListeOnglets>("navigateur_nouvel_onglet", { adresse: adresse ?? null }),
+  changerOnglet: (onglet: string) => invoke<ListeOnglets>("navigateur_changer_onglet", { onglet }),
+  fermerOnglet: (onglet: string) => invoke<ListeOnglets>("navigateur_fermer_onglet", { onglet }),
+  placer: (espace: string, zone: Zone | null, onglet: string | null = null) => invoke<EtatNavigateur>("navigateur_placer", { espace, zone, onglet }),
+  aller: (adresse: string, onglet: string | null = null) => invoke<string>("navigateur_aller", { adresse, onglet }),
+  action: (action: ActionNavigateur, onglet: string | null = null) => invoke<void>("navigateur_action", { action, onglet }),
+  zoom: (facteur: number, onglet: string | null = null) => invoke<number>("navigateur_zoom", { facteur, onglet }),
+  fermer: () => invoke<ListeOnglets>("navigateur_fermer"),
+  etat: (onglet: string | null = null) => invoke<EtatNavigateur>("navigateur_etat", { onglet }),
+  design: (actif: boolean, onglet: string | null = null) => invoke<EtatNavigateur>("navigateur_design", { actif, onglet }),
   ports: (espace: string) => invoke<PortOuvert[]>("navigateur_ports", { espace }),
 };
 
@@ -72,6 +89,8 @@ export async function fenetreCourante(): Promise<string> {
 
 type Rappels = {
   etat?: (etat: EtatNavigateur) => void;
+  /** Onglets ouverts, fermés, réordonnés ou changés (par l'interface, la page ou l'agent). */
+  onglets?: (liste: ListeOnglets) => void;
   choix?: (element: ElementChoisi) => void;
   /** L'agent a ouvert le navigateur : l'onglet doit s'afficher. */
   demande?: () => void;
@@ -87,6 +106,7 @@ export function ecouterNavigateur(rappels: Rappels): () => void {
     const pour = (charge: { fenetre?: string } | null | undefined) => !!charge && charge.fenetre === fenetre;
     const abonnements: [string, (charge: any) => void][] = [
       ["navigateur://etat", (c: EtatNavigateur) => pour(c) && rappels.etat?.(c)],
+      ["navigateur://onglets", (c: ListeOnglets) => pour(c) && rappels.onglets?.(c)],
       ["navigateur://choix", (c: { fenetre: string; element: ElementChoisi }) => pour(c) && rappels.choix?.(c.element)],
       ["navigateur://demande", (c: { fenetre: string }) => pour(c) && rappels.demande?.()],
       ["navigateur://telechargement", (c: { fenetre: string; fichier: string; fini: boolean; ok: boolean }) => pour(c) && rappels.telechargement?.(c)],

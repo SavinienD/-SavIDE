@@ -393,3 +393,111 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Onglets de pages : barre au-dessus de la barre d'adresse, défilante quand
+   elle déborde ; l'onglet actif a le fond de la barre d'adresse. */
+.nav__onglets {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 32px;
+  padding: 4px 8px 0;
+  background: var(--bg-2, var(--bg-1));
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  min-width: 0;
+}
+.nav__onglets::-webkit-scrollbar {
+  display: none;
+}
+.nav__onglet {
+  flex: 0 1 200px;
+  min-width: 72px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 4px 0 9px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: var(--r-med) var(--r-med) 0 0;
+  color: var(--text-2);
+  cursor: default;
+  user-select: none;
+  position: relative;
+}
+.nav__onglet:hover {
+  color: var(--text-0);
+  background: var(--bg-3);
+}
+.nav__onglet[data-actif="true"] {
+  color: var(--text-0);
+  background: var(--bg-1);
+  border-color: var(--line);
+  margin-bottom: -1px;
+  height: 29px;
+}
+.nav__onglet:focus-visible {
+  outline: 2px solid var(--ring-1, var(--line-strong));
+  outline-offset: -2px;
+}
+.nav__onglet-icone {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  color: var(--text-3, var(--text-2));
+}
+.nav__onglet-icone--charge {
+  animation: nav-tourne 0.9s linear infinite;
+}
+@keyframes nav-tourne {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.nav__onglet-titre {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.nav__onglet-fermer {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+}
+.nav__onglet:hover .nav__onglet-fermer,
+.nav__onglet[data-actif="true"] .nav__onglet-fermer {
+  opacity: 1;
+}
+.nav__onglet-fermer:hover {
+  color: var(--text-0);
+  background: var(--bg-4, var(--bg-3));
+}
+.nav__onglet-nouveau {
+  align-self: center;
+  margin-left: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .nav__onglet-icone--charge {
+    animation: none;
+  }
+}
