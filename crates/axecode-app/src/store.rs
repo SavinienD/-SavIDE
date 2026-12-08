@@ -232,6 +232,9 @@ pub enum ImageProvider {
     GptImage2,
     #[serde(rename = "nanoBanana2")]
     NanoBanana2,
+    /// Nano Banana 3 par l'abonnement Google lié (aucune clé).
+    #[serde(rename = "nanoBanana3")]
+    NanoBanana3,
     /// Une API personnalisée (`image_custom_provider`).
     #[serde(rename = "custom")]
     Custom,

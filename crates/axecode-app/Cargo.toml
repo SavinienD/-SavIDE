@@ -9,6 +9,7 @@ description = "Headless desktop runtime for SavIDE"
 [dependencies]
 axecode-core = { workspace = true }
 axecode-openai = { workspace = true }
+axecode-google = { workspace = true }
 axecode-harness = { workspace = true } # rlm
 axecode-repl = { workspace = true } # repl
 axecode-agents = { workspace = true } # ds16

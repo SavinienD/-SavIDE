@@ -24,9 +24,21 @@ export function libelleRecherche(fournisseur: string, route: RouteOpenAi): strin
   return "Utilisé maintenant : Exa (gratuit). Connectez ChatGPT ou saisissez une clé API OpenAI pour la recherche OpenAI.";
 }
 
-/// Phrase affichée sous « GPT Image 2 ».
-export function libelleImages(route: RouteOpenAi): string {
+/// Phrase affichée sous « GPT Image 2 » (sans compte OpenAI,
+/// le compte Google lié sert, avec Nano Banana 3).
+export function libelleImages(route: RouteOpenAi, googleLie = false): string {
   if (route === "cle") return "Utilisé maintenant : clé API OpenAI.";
   if (route === "abonnement") return "Utilisé maintenant : abonnement ChatGPT du compte connecté.";
+  if (googleLie) return "Pas de compte OpenAI : Nano Banana 3 par l'abonnement Google lié.";
   return "Aucun compte : " + A_CONNECTER;
+}
+
+export const GOOGLE_A_CONNECTER =
+  "Connectez Google dans Réglages > Fournisseurs > Google (abonnement Google AI) : aucune clé à saisir.";
+
+/// Phrase affichée sous « Nano Banana 3 (abonnement Google) ».
+export function libelleImagesGoogle(compte: { email?: string | null; offre?: string | null } | null): string {
+  if (!compte) return "Aucun compte Google lié : " + GOOGLE_A_CONNECTER;
+  const qui = [compte.email, compte.offre].filter(Boolean).join(" · ");
+  return "Utilisé maintenant : abonnement Google" + (qui ? ` (${qui})` : "") + ", modèle Nano Banana 3 (création et retouche).";
 }

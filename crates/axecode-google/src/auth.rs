@@ -21,7 +21,9 @@ const GOOGLE_USER_INFO_URL: &str = "https://www.googleapis.com/oauth2/v2/userinf
 const GOOGLE_CLIENT_ID: &str =
     "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
 const GOOGLE_CLIENT_SECRET: &str = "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";
-const GOOGLE_OAUTH_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs";
+// Same 6 scopes as the official client (Hub 2.36+ adds
+// auth/aicode; accepted for this client, checked on 2026-12-08).
+const GOOGLE_OAUTH_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs https://www.googleapis.com/auth/aicode";
 const REFRESH_SKEW_MS: i64 = 60_000;
 
 // Bump this number whenever we need to force a one-shot OAuth reset for
@@ -593,13 +595,28 @@ fn status_from_auth(auth: &StoredAuth) -> GoogleAuthStatus {
             .or_else(|| auth.tokens.id_token.as_deref().and_then(token_email)),
         project_id: auth.user.as_ref().map(|user| user.project_id.clone()),
         user_tier: auth.user.as_ref().and_then(|user| {
-            user.user_tier_name
-                .clone()
-                .or_else(|| user.user_tier.clone())
+            plan_label(user.user_tier.as_deref(), user.user_tier_name.as_deref())
         }),
         expires_at_ms: auth.tokens.expires_at_ms,
         last_refresh_ms: auth.last_refresh_ms,
     }
+}
+
+/// Plan shown next to the e-mail (« Google AI Pro »), as for
+/// ChatGPT: the Google One tier id wins over the technical quota name
+/// (« Antigravity Starter Quota »).
+pub fn plan_label(tier_id: Option<&str>, tier_name: Option<&str>) -> Option<String> {
+    let from_id = match tier_id.map(str::trim).unwrap_or_default() {
+        "g1-pro-tier" => Some("Google AI Pro"),
+        "g1-plus-tier" => Some("Google AI Plus"),
+        "g1-ultra-tier" => Some("Google AI Ultra"),
+        "free-tier" | "FREE" => Some("Gratuit"),
+        _ => None,
+    };
+    from_id
+        .map(str::to_string)
+        .or_else(|| tier_name.map(str::trim).filter(|n| !n.is_empty()).map(str::to_string))
+        .or_else(|| tier_id.map(str::trim).filter(|n| !n.is_empty()).map(str::to_string))
 }
 
 fn token_email(token: &str) -> Option<String> {

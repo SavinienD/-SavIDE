@@ -60,6 +60,13 @@ pub struct GoogleProvider {
     user_data: Mutex<Option<GoogleUserData>>,
 }
 
+// No token in debug output.
+impl std::fmt::Debug for GoogleProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoogleProvider").field("base_url", &self.config.base_url).finish_non_exhaustive()
+    }
+}
+
 impl GoogleProvider {
     pub fn new(config: GoogleConfig) -> Result<Self> {
         let http = reqwest::Client::builder()
@@ -76,6 +83,30 @@ impl GoogleProvider {
 
     pub fn from_default_sources() -> Result<Self> {
         Self::new(GoogleConfig::from_default_sources()?)
+    }
+
+    /// Provider with a known project (tests, or a project
+    /// already discovered): no `loadCodeAssist` call.
+    pub fn with_user_data(config: GoogleConfig, user_data: GoogleUserData) -> Result<Self> {
+        let provider = Self::new(config)?;
+        *provider.user_data.try_lock().map_err(|_| AppError::Provider("user data locked".into()))? =
+            Some(user_data);
+        Ok(provider)
+    }
+
+    /// POST a JSON body to a `v1internal` method.
+    pub(crate) async fn post_json(&self, method: &str, body: &Value) -> Result<reqwest::Response> {
+        self.post(method)
+            .await?
+            .json(body)
+            .send()
+            .await
+            .map_err(|err| AppError::Network(err.to_string()))
+    }
+
+    /// Project and tier of the account (cached).
+    pub(crate) async fn user_data_for_images(&self) -> Result<GoogleUserData> {
+        self.ensure_user_data().await
     }
 
     async fn post(&self, method: &str) -> Result<reqwest::RequestBuilder> {
@@ -365,22 +396,22 @@ impl GoogleProvider {
     /// Models of the account's plan (`v1internal:fetchAvailableModels`): what the
     /// picker may offer to this account.
     pub async fn available_models(&self) -> Result<Vec<axecode_core::ListedModel>> {
+        Ok(parse_available_models(&self.fetch_available_models_body().await?))
+    }
+
+    /// Raw `fetchAvailableModels` answer (chat models, `imageGenerationModelIds`…).
+    pub(crate) async fn fetch_available_models_body(&self) -> Result<Value> {
         let user_data = self.ensure_user_data().await?;
         let response = self
-            .post("fetchAvailableModels")
-            .await?
-            .json(&json!({ "project": user_data.project_id }))
-            .send()
-            .await
-            .map_err(|err| AppError::Network(err.to_string()))?;
+            .post_json("fetchAvailableModels", &json!({ "project": user_data.project_id }))
+            .await?;
         if !response.status().is_success() {
             return Err(read_http_error(response).await);
         }
-        let body: Value = response
+        response
             .json()
             .await
-            .map_err(|err| AppError::Decode(format!("invalid models body: {err}")))?;
-        Ok(parse_available_models(&body))
+            .map_err(|err| AppError::Decode(format!("invalid models body: {err}")))
     }
 
     async fn post_stream_with_fallbacks(
@@ -905,7 +936,7 @@ fn default_tier(load: &wire::LoadCodeAssistResponse) -> Option<wire::GeminiUserT
         .or_else(|| load.allowed_tiers.first().cloned())
 }
 
-async fn read_http_error(response: reqwest::Response) -> AppError {
+pub(crate) async fn read_http_error(response: reqwest::Response) -> AppError {
     let status = response.status();
     let body = response.text().await.unwrap_or_default();
     let parsed: std::result::Result<wire::ApiErrorEnvelope, _> = serde_json::from_str(&body);

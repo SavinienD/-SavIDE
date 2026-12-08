@@ -141,7 +141,7 @@ export type ToolConfig = {
   enabled: boolean;
 };
 
-export type ImageProvider = "gptImage2" | "nanoBanana2" | "custom";
+export type ImageProvider = "gptImage2" | "nanoBanana2" | "nanoBanana3" | "custom";
 // API personnalisée de génération d'images ou de vidéos.
 export type MediaKind = "image" | "video";
 export type MediaProviderConfig = {

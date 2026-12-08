@@ -223,6 +223,7 @@ dependencies = [
  "axecode-agents",
  "axecode-core",
  "axecode-daemon",
+ "axecode-google",
  "axecode-harness",
  "axecode-openai",
  "axecode-repl",

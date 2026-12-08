@@ -55,3 +55,17 @@ test("connecter ChatGPT choisit l'abonnement pour les outils (service)", () => {
   assert.match(corps, /Ok\(\(\)\) if rang\.is_none\(\) => \{\s*outils_par_abonnement_chatgpt\(&store\);/);
   assert.match(providers, /fn outils_par_abonnement_chatgpt[\s\S]*prefer_chatgpt_subscription\(\)[\s\S]*save_tool_settings/);
 });
+
+// Nano Banana 3 par le compte Google lié, sans clé.
+test("images : sans compte OpenAI, le compte Google lié sert (Nano Banana 3)", () => {
+  assert.match(O.libelleImages("aucun", true), /Nano Banana 3 par l'abonnement Google/);
+  assert.match(O.libelleImages("aucun"), /Réglages > Fournisseurs > OpenAI/);
+  assert.match(O.libelleImagesGoogle(null), /Réglages > Fournisseurs > Google/);
+  assert.equal(
+    O.libelleImagesGoogle({ email: "a@gmail.com", offre: "Google AI Pro" }),
+    "Utilisé maintenant : abonnement Google (a@gmail.com · Google AI Pro), modèle Nano Banana 3 (création et retouche).",
+  );
+  const section = lire("../src/components/settings/ReplServicesSection.tsx");
+  assert.ok(section.includes('data-fournisseur="nanoBanana3"'), "bouton Nano Banana 3");
+  assert.ok(section.includes("getGoogleProviderStatus()"), "état du compte Google lu");
+});

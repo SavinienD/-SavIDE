@@ -1824,15 +1824,10 @@ function ProvidersSection({
           id="google"
           name="Google"
           icon="simple-icons:google"
-          description="Connexion OAuth à votre compte Google pour les modèles Gemini."
+          description="Connexion OAuth à votre abonnement Google (Google AI) pour les modèles Gemini et les images Nano Banana 3."
           status={googleStatus}
           account={compteConnecte(googleStatus)}
-          connectedMeta={[
-            googleStatus?.email ? null : "Connecté",
-            googleStatus?.projectId
-              ? `Projet ${googleStatus.projectId}`
-              : null,
-          ]}
+          connectedMeta={[googleStatus?.email ? null : "Connecté"]}
           loading={loading}
           busy={busy}
           onConnect={onConnectGoogle}

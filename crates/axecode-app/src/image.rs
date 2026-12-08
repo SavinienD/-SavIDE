@@ -54,6 +54,10 @@ pub struct CreateImageTool {
     chatgpt_url: String,
     /// API personnalisée quand le fournisseur est `Custom`.
     custom_provider: Option<crate::media::MediaProviderConfig>,
+    /// Compte Google lié (abonnement) : `None` = celui de
+    /// Réglages > Fournisseurs ; `google_default = false` (tests) = aucun.
+    google: Option<Arc<axecode_google::GoogleProvider>>,
+    google_default: bool,
 }
 
 impl CreateImageTool {
@@ -94,6 +98,8 @@ impl CreateImageTool {
             openai_images_url: OPENAI_IMAGES_URL.into(),
             chatgpt_url: OPENAI_CODEX_RESPONSES_URL.into(),
             custom_provider: None,
+            google: None,
+            google_default: true,
         }
     }
 
@@ -120,7 +126,26 @@ impl CreateImageTool {
         self.openai_auth_path = Some(auth_path);
         self.openai_images_url = images_url;
         self.chatgpt_url = chatgpt_url;
+        self.google_default = false;
         self
+    }
+
+    /// Compte Google à utiliser (tests : faux serveur).
+    pub fn with_google_provider(mut self, provider: Option<Arc<axecode_google::GoogleProvider>>) -> Self {
+        self.google_default = false;
+        self.google = provider;
+        self
+    }
+
+    /// Compte Google lié (abonnement), s'il y en a un.
+    fn google_provider(&self) -> Option<Arc<axecode_google::GoogleProvider>> {
+        if let Some(provider) = &self.google {
+            return Some(provider.clone());
+        }
+        if !self.google_default || !google_subscription_linked() {
+            return None;
+        }
+        axecode_google::GoogleProvider::from_default_sources().ok().map(Arc::new)
     }
 
     pub fn with_workspace_write_lock(mut self, write_lock: Arc<Semaphore>) -> Self {
@@ -191,6 +216,37 @@ impl CreateImageTool {
                     "additionalProperties": false
                 }),
             },
+            ImageProvider::NanoBanana3 => ToolDescriptor {
+                name: tool_names::CREATE_IMAGE.into(),
+                description: "Create or edit images with Nano Banana 3 through the linked Google account (subscription). Use this when the user asks to generate or edit an image. Returns the generated image visually.".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "prompt": {
+                            "type": "string",
+                            "description": "Detailed description of the image to create, or the edit to make. Keep user-visible text exact.",
+                            "maxLength": 32000
+                        },
+                        "aspect_ratio": {
+                            "type": "string",
+                            "enum": axecode_google::images::ASPECT_RATIOS,
+                            "description": "Image aspect ratio. Defaults to 1:1."
+                        },
+                        "image_size": {
+                            "type": "string",
+                            "enum": axecode_google::images::IMAGE_SIZES,
+                            "description": "Output image size. Defaults to 1K."
+                        },
+                        "reference_images": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Paths of images to edit or to use as references (relative to the workspace or absolute)."
+                        }
+                    },
+                    "required": ["prompt"],
+                    "additionalProperties": false
+                }),
+            },
             ImageProvider::NanoBanana2 => ToolDescriptor {
                 name: tool_names::CREATE_IMAGE.into(),
                 description: "Create images with Nano Banana 2. Use this when the user asks to generate or create a new image. Returns the generated image visually.".into(),
@@ -246,6 +302,11 @@ impl CreateImageTool {
         match self.image_provider {
             ImageProvider::GptImage2 => self.create_gpt_image(input).await,
             ImageProvider::NanoBanana2 => self.create_nano_banana(input).await,
+            ImageProvider::NanoBanana3 => {
+                let parsed: GoogleImageInput = serde_json::from_value(input)
+                    .map_err(|err| anyhow::anyhow!("invalid create_image input: {err}"))?;
+                self.create_google_image(parsed).await
+            }
             ImageProvider::Custom => match &self.custom_provider {
                 Some(cfg) => Ok(crate::media::run_tool(cfg, &self.workspace_root, input).await),
                 None => bail!("Génération d'images : aucune API personnalisée d'images. Ajoutez-en une dans Réglages > REPL > Recherche web et images, ou choisissez GPT Image 2."),
@@ -280,6 +341,16 @@ impl CreateImageTool {
             self.openai_image_use_subscription,
         ) {
             OpenAiRoute::ApiKey(key) => key,
+            // Sans compte OpenAI, l'abonnement Google lié (Nano Banana 3).
+            OpenAiRoute::None if self.google_provider().is_some() => {
+                return self
+                    .create_google_image(GoogleImageInput {
+                        prompt: prompt.to_string(),
+                        aspect_ratio: Some(aspect_ratio_for_size(size).to_string()),
+                        ..Default::default()
+                    })
+                    .await
+            }
             OpenAiRoute::None => bail!("Génération d'images impossible : {}", openai_compte::AUCUN_COMPTE_OPENAI),
             OpenAiRoute::Subscription(credential) => return self
                 .create_gpt_image_with_subscription(
@@ -745,6 +816,90 @@ impl CreateImageTool {
         Ok(ToolRunResult::ok_with_images(output, images, file_changes))
     }
 
+    /// Nano Banana 3 par l'abonnement Google lié (aucune clé).
+    async fn create_google_image(&self, input: GoogleImageInput) -> Result<ToolRunResult> {
+        let prompt = input.prompt.trim().to_string();
+        if prompt.is_empty() {
+            bail!("prompt is required");
+        }
+        let Some(provider) = self.google_provider() else {
+            bail!("Génération d'images impossible : {GOOGLE_A_CONNECTER}");
+        };
+        let mut references = Vec::new();
+        for path in &input.reference_images {
+            let full = if std::path::Path::new(path).is_absolute() {
+                PathBuf::from(path)
+            } else {
+                self.workspace_root.join(path)
+            };
+            let data = fs::read(&full).with_context(|| format!("image de référence illisible : {}", full.display()))?;
+            let mime_type = detect_image_media_type(&data)
+                .map(str::to_string)
+                .unwrap_or_else(|| "image/png".into());
+            references.push(axecode_google::InlineImage { mime_type, data });
+        }
+        let request = axecode_google::ImageRequest {
+            prompt,
+            model: input.model.clone(),
+            aspect_ratio: input.aspect_ratio.clone(),
+            image_size: input.image_size.clone(),
+            references,
+        };
+        let aspect_ratio = request.aspect_ratio.clone().unwrap_or_else(|| "1:1".into());
+        let edition = !request.references.is_empty();
+        let result = provider
+            .generate_image(request)
+            .await
+            .map_err(|err| anyhow::anyhow!("Nano Banana (abonnement Google) : {err}"))?;
+
+        let mut file_changes = Vec::new();
+        let _write_permit = self.acquire_write_permit().await?;
+        let mut images = Vec::new();
+        for (idx, item) in result.images.iter().enumerate() {
+            let image_format = image_format_for_bytes_or_media_type(&item.data, &item.mime_type);
+            let relative_path = self.save_image(&item.data, image_format.extension, idx)?;
+            file_changes.push(FileChange {
+                relative_path: relative_path.clone(),
+                kind: FileChangeKind::Added,
+                summary: format!("Added generated image ({} bytes)", item.data.len()),
+                binary: true,
+                added_lines: 0,
+                removed_lines: 0,
+                truncated: false,
+                lines: Vec::new(),
+            });
+            images.push(ToolRunImage {
+                media_type: image_format.media_type.to_string(),
+                data: String::new(),
+                path: Some(self.workspace_root.join(&relative_path).display().to_string()),
+            });
+        }
+        let mut output = format!(
+            "model: {}\nsource: Google subscription\nimages: {}\naspect_ratio: {aspect_ratio}",
+            result.model,
+            images.len()
+        );
+        if edition {
+            output.push_str("\nedit: reference images sent");
+        }
+        output.push_str("\nsaved:");
+        for image in &images {
+            if let Some(path) = &image.path {
+                match PathBuf::from(path).strip_prefix(&self.workspace_root) {
+                    Ok(relative) => output.push_str(&format!("\n- {}", relative.display())),
+                    Err(_) => output.push_str(&format!("\n- {path}")),
+                }
+            }
+        }
+        if !result.notes.is_empty() {
+            output.push_str("\n\nnotes:\n");
+            output.push_str(&result.notes.join("\n\n---\n\n"));
+        }
+        output.push_str("\n\n[Image jointe en visuel.]");
+        file_changes.retain(|c| !std::path::Path::new(&c.relative_path).is_absolute());
+        Ok(ToolRunResult::ok_with_images(output, images, file_changes))
+    }
+
     fn save_image(&self, bytes: &[u8], extension: &str, idx: usize) -> Result<String> {
         // Jamais dans le projet : données de l'appli, par projet. Avec
         // `images.generate(path=...)`, le fichier est ensuite DÉPLACÉ au chemin
@@ -783,6 +938,40 @@ struct GptImageInput {
     background: Option<String>,
     #[serde(default)]
     moderation: Option<String>,
+}
+
+/// Entrée de Nano Banana 3 (abonnement Google).
+#[derive(Debug, Default, Deserialize)]
+struct GoogleImageInput {
+    prompt: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    aspect_ratio: Option<String>,
+    #[serde(default)]
+    image_size: Option<String>,
+    /// Images à modifier ou de référence (chemins).
+    #[serde(default, alias = "images", alias = "reference_image")]
+    reference_images: Vec<String>,
+}
+
+/// Dire quoi connecter quand aucun compte Google n'est lié.
+pub const GOOGLE_A_CONNECTER: &str =
+    "aucun compte Google lié : connectez Google dans Réglages > Fournisseurs > Google (abonnement Google AI).";
+
+/// Un compte Google est-il lié (Réglages > Fournisseurs) ?
+pub fn google_subscription_linked() -> bool {
+    axecode_google::load_default_auth_status().map(|s| s.connected).unwrap_or(false)
+}
+
+/// Taille GPT Image → format Nano Banana.
+fn aspect_ratio_for_size(size: &str) -> &'static str {
+    match size {
+        "1024x1536" => "2:3",
+        "1536x1024" => "3:2",
+        "3840x2160" => "16:9",
+        _ => "1:1",
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1269,6 +1458,92 @@ mod tests {
         assert!(out.content.contains("Réglages > Fournisseurs > OpenAI") && out.content.contains("clé API OpenAI"), "{}", out.content);
         assert_eq!(serveur.requetes().len(), 1, "aucun appel sans compte");
         let _ = fs::remove_dir_all(&ws);
+    }
+
+    // Nano Banana 3 par l'abonnement Google (faux serveur, aucun appel réel).
+    async fn faux_google(
+        premier_refus: bool,
+    ) -> (crate::faux_http::FauxServeur, Arc<axecode_google::GoogleProvider>) {
+        use crate::faux_http::{lancer, Reponse};
+        let serveur = lancer(move |req, _| {
+            if req.path.ends_with(":fetchAvailableModels") {
+                Reponse::json(json!({"imageGenerationModelIds": ["gemini-3.1-flash-image", "gemini-nano-banana-3"], "models": {}}))
+            } else if req.path.ends_with(":writeTrajectoryAcls") {
+                Reponse::json(json!({}))
+            } else if premier_refus && req.body.contains("\"model\":\"gemini-nano-banana-3\"") {
+                Reponse::status(500, r#"{"error":{"code":500,"message":"Internal error encountered.","status":"INTERNAL"}}"#)
+            } else {
+                Reponse::json(json!({"response": {"candidates": [{"content": {"parts": [
+                    {"inlineData": {"mimeType": "image/png", "data": PNG_B64}}
+                ]}, "finishReason": "STOP"}]}}))
+            }
+        })
+        .await;
+        let credential = axecode_google::auth::Credential::from_oauth_parts("jeton-google", "", i64::MAX / 2, None);
+        let config = axecode_google::GoogleConfig { credential, base_url: format!("{}/v1internal", serveur.base) };
+        let user = axecode_google::GoogleUserData { project_id: "aicode-consumers".into(), user_tier: None, user_tier_name: None };
+        let provider = Arc::new(axecode_google::GoogleProvider::with_user_data(config, user).unwrap());
+        (serveur, provider)
+    }
+
+    #[tokio::test]
+    async fn nano_banana_3_with_the_google_subscription() {
+        let (serveur, google) = faux_google(false).await;
+        let ws = espace();
+        fs::write(ws.join("ref.png"), BASE64_STANDARD.decode(PNG_B64).unwrap()).unwrap();
+        let tool = CreateImageTool::with_settings(&ws, ImageProvider::NanoBanana3, false, None, None)
+            .with_google_provider(Some(google));
+        let out = tool
+            .run(json!({"prompt": "Rends le logo bleu", "aspect_ratio": "16:9", "reference_images": ["ref.png"]}))
+            .await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("model: gemini-nano-banana-3"), "{}", out.content);
+        assert!(out.content.contains("source: Google subscription"), "{}", out.content);
+        assert_eq!(out.images.len(), 1);
+        let reqs = serveur.requetes();
+        let chemins: Vec<&str> = reqs.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(chemins, ["/v1internal:fetchAvailableModels", "/v1internal:writeTrajectoryAcls", "/v1internal:generateContent"]);
+        assert_eq!(reqs[2].header("authorization"), Some("Bearer jeton-google"));
+        let corps: Value = serde_json::from_str(&reqs[2].body).unwrap();
+        assert_eq!(corps["requestType"], "image_gen");
+        assert_eq!(corps["request"]["generationConfig"]["imageConfig"]["aspectRatio"], "16:9");
+        assert_eq!(corps["request"]["contents"][0]["parts"][1]["inlineData"]["mimeType"], "image/png");
+        let acl: Value = serde_json::from_str(&reqs[1].body).unwrap();
+        assert!(corps["requestId"].as_str().unwrap().contains(acl["trajectoryId"].as_str().unwrap()));
+        nettoyer(&out, &ws);
+    }
+
+    #[tokio::test]
+    async fn another_image_model_of_the_plan_when_nano_banana_3_fails() {
+        let (serveur, google) = faux_google(true).await;
+        let ws = espace();
+        let tool = CreateImageTool::with_settings(&ws, ImageProvider::NanoBanana3, false, None, None)
+            .with_google_provider(Some(google));
+        let out = tool.run(json!({"prompt": "Un logo rouge en forme de C"})).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("model: gemini-3.1-flash-image"), "{}", out.content);
+        assert_eq!(serveur.requetes().iter().filter(|r| r.path.ends_with(":generateContent")).count(), 2);
+        nettoyer(&out, &ws);
+    }
+
+    #[tokio::test]
+    async fn without_openai_account_images_use_the_linked_google_account() {
+        if !cle_env_absente() {
+            return;
+        }
+        let (_serveur, google) = faux_google(false).await;
+        let dir = tempfile::tempdir().unwrap();
+        let ws = espace();
+        let tool = CreateImageTool::with_settings(&ws, ImageProvider::GptImage2, false, None, None)
+            .with_test_endpoints(dir.path().join("absent.json"), "http://127.0.0.1:9/img".into(), "http://127.0.0.1:9/codex".into())
+            .with_google_provider(Some(google));
+        let out = tool.run(json!({"prompt": "un carré rouge", "size": "1536x1024"})).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("source: Google subscription") && out.content.contains("aspect_ratio: 3:2"), "{}", out.content);
+        let sans = CreateImageTool::with_settings(&ws, ImageProvider::NanoBanana3, false, None, None).with_google_provider(None);
+        let err = sans.run(json!({"prompt": "x"})).await;
+        assert!(err.is_error && err.content.contains("Réglages > Fournisseurs > Google"), "{}", err.content);
+        nettoyer(&out, &ws);
     }
 
     #[test]

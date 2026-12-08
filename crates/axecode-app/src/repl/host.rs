@@ -164,8 +164,12 @@ fn image_choice(settings: &crate::store::ToolSettings, provider: Option<&str>) -
     match key.as_str() {
         "openai" | "gptimage2" | "gptimage" | "chatgpt" => Ok(ImageChoice::BuiltIn(ImageProvider::GptImage2)),
         "nanobanana" | "nanobanana2" | "gemini" => Ok(ImageChoice::BuiltIn(ImageProvider::NanoBanana2)),
+        // Nano Banana 3 par l'abonnement Google lié.
+        "geminiabonnement" | "googleabonnement" | "google" | "nanobanana3" | "antigravity" | "geminisubscription" => {
+            Ok(ImageChoice::BuiltIn(ImageProvider::NanoBanana3))
+        }
         _ => Err(format!(
-            "fournisseur d'images inconnu « {name} » : « openai », « nano-banana » ou {}",
+            "fournisseur d'images inconnu « {name} » : « openai », « gemini-abonnement » (Nano Banana 3, compte Google lié), « nano-banana » (clé API) ou {}",
             custom_names(settings)
         )),
     }
@@ -184,20 +188,45 @@ fn video_choice(settings: &crate::store::ToolSettings, provider: Option<&str>) -
 }
 
 fn media_providers_view(settings: &crate::store::ToolSettings) -> Vec<Value> {
-    let image_default = (settings.image_provider == crate::store::ImageProvider::Custom)
+    media_providers_view_with(settings, crate::image::google_subscription_linked(), openai_linked(settings))
+}
+
+fn openai_linked(settings: &crate::store::ToolSettings) -> bool {
+    !matches!(
+        crate::openai_compte::openai_route(settings.openai_image_api_key().as_deref(), None, settings.openai_image_use_subscription),
+        crate::openai_compte::OpenAiRoute::None
+    )
+}
+
+/// L'abonnement Google lié apparaît en tête (Nano Banana 3) :
+/// par défaut quand il est choisi, ou quand GPT Image 2 n'a aucun compte OpenAI.
+fn media_providers_view_with(settings: &crate::store::ToolSettings, google: bool, openai: bool) -> Vec<Value> {
+    use crate::store::ImageProvider;
+    let image_default = (settings.image_provider == ImageProvider::Custom)
         .then(|| settings.default_media_provider(crate::media::MediaKind::Image).map(|p| p.name.clone()))
         .flatten();
     let video_default = settings.default_media_provider(crate::media::MediaKind::Video).map(|p| p.name.clone());
-    settings
-        .media_providers
-        .iter()
-        .map(|p| {
-            let mut view = p.public_view();
-            let default = Some(&p.name) == image_default.as_ref() || Some(&p.name) == video_default.as_ref();
-            view["default"] = json!(default);
-            view
-        })
-        .collect()
+    let mut views = Vec::new();
+    if google {
+        let default = settings.image_provider == ImageProvider::NanoBanana3
+            || (settings.image_provider == ImageProvider::GptImage2 && !openai);
+        views.push(json!({
+            "name": "gemini-abonnement",
+            "kind": "image",
+            "model": axecode_google::NANO_BANANA_3,
+            "host": "abonnement Google (compte lié)",
+            "key": "abonnement Google",
+            "edit": true,
+            "default": default,
+        }));
+    }
+    views.extend(settings.media_providers.iter().map(|p| {
+        let mut view = p.public_view();
+        let default = Some(&p.name) == image_default.as_ref() || Some(&p.name) == video_default.as_ref();
+        view["default"] = json!(default);
+        view
+    }));
+    views
 }
 
 #[cfg(test)]
@@ -220,6 +249,8 @@ mod media_choice_tests {
         let s = reglages();
         assert!(matches!(image_choice(&s, None).unwrap(), ImageChoice::BuiltIn(ImageProvider::GptImage2)));
         assert!(matches!(image_choice(&s, Some("Nano-Banana")).unwrap(), ImageChoice::BuiltIn(ImageProvider::NanoBanana2)));
+        assert!(matches!(image_choice(&s, Some("gemini-abonnement")).unwrap(), ImageChoice::BuiltIn(ImageProvider::NanoBanana3)));
+        assert!(matches!(image_choice(&s, Some("Nano Banana 3")).unwrap(), ImageChoice::BuiltIn(ImageProvider::NanoBanana3)));
         assert!(matches!(image_choice(&s, Some("FLUX")).unwrap(), ImageChoice::Custom(c) if c.name == "flux"));
         let err = image_choice(&s, Some("inconnu")).unwrap_err();
         assert!(err.contains("« flux »") && err.contains("« Kling »"), "{err}");
@@ -235,8 +266,14 @@ mod media_choice_tests {
         assert_eq!(video_choice(&s, Some("kling")).unwrap().name, "Kling");
         let err = video_choice(&ToolSettings::default(), None).unwrap_err();
         assert!(err.contains("API personnalisées"), "{err}");
-        let vue = media_providers_view(&s);
+        let vue = media_providers_view_with(&s, false, false);
         assert_eq!(vue[1]["default"], true);
+        // Compte Google lié : en tête, par défaut sans compte OpenAI.
+        let avec_google = media_providers_view_with(&s, true, false);
+        assert_eq!(avec_google[0]["name"], "gemini-abonnement");
+        assert_eq!(avec_google[0]["model"], "gemini-nano-banana-3");
+        assert_eq!(avec_google[0]["default"], true);
+        assert_eq!(media_providers_view_with(&s, true, true)[0]["default"], false);
         assert_eq!(vue[0]["key"], "configurée");
         assert_eq!(vue[1]["key"], "absente");
         assert!(!serde_json::to_string(&vue).unwrap().contains("k1"), "clé exposée");

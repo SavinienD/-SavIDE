@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../../lib/ipc";
 import type { ImageProvider, MediaProviderConfig, ToolSettings, WebSearchProvider } from "../../types";
 import { ApiKeyField } from "./ApiKeyField";
-import { libelleImages, libelleRecherche, routeOpenAi } from "../../lib/outilsComptes";
+import { libelleImages, libelleImagesGoogle, libelleRecherche, routeOpenAi } from "../../lib/outilsComptes";
+import { compteConnecte, type CompteFournisseur } from "../../lib/comptesFournisseurs";
 import { apisDuType, erreurGabarit, nouvelleApi, PREREGLAGES_API } from "../../lib/apisMedias";
 import "./repl-medias.css";
 
@@ -16,6 +17,8 @@ export function ReplServicesSection({ workspacePath }: { workspacePath: string }
   const [settings, setSettings] = useState<ToolSettings | null>(null);
   const [saved, setSaved] = useState("");
   const [openAiConnected, setOpenAiConnected] = useState(false);
+  // Compte Google lié (Réglages > Fournisseurs) : Nano Banana 3 sans clé.
+  const [googleCompte, setGoogleCompte] = useState<CompteFournisseur | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -32,6 +35,10 @@ export function ReplServicesSection({ workspacePath }: { workspacePath: string }
     void api
       .getOpenAiProviderStatus()
       .then((s) => !disposed && setOpenAiConnected(s.connected === true))
+      .catch(() => {});
+    void api
+      .getGoogleProviderStatus()
+      .then((s) => !disposed && setGoogleCompte(s.connected ? compteConnecte(s) : null))
       .catch(() => {});
     return () => {
       disposed = true;
@@ -138,10 +145,18 @@ export function ReplServicesSection({ workspacePath }: { workspacePath: string }
         </button>
         <button
           type="button"
+          data-fournisseur="nanoBanana3"
+          data-active={imageProvider === "nanoBanana3" ? "true" : "false"}
+          onClick={() => patch({ imageProvider: "nanoBanana3" })}
+        >
+          Nano Banana 3 (abonnement Google)
+        </button>
+        <button
+          type="button"
           data-active={imageProvider === "nanoBanana2" ? "true" : "false"}
           onClick={() => patch({ imageProvider: "nanoBanana2" })}
         >
-          Nano Banana 2
+          Nano Banana 2 (clé API)
         </button>
         {apisImages.length ? (
           <button
@@ -171,7 +186,12 @@ export function ReplServicesSection({ workspacePath }: { workspacePath: string }
       ) : null}
       {imageProvider === "gptImage2" ? (
         <p className="axe-repl__muted" data-regle="images" data-route={routeImages}>
-          {libelleImages(routeImages)}
+          {libelleImages(routeImages, googleCompte !== null)}
+        </p>
+      ) : null}
+      {imageProvider === "nanoBanana3" ? (
+        <p className="axe-repl__muted" data-regle="images-google" data-lie={googleCompte ? "oui" : "non"}>
+          {libelleImagesGoogle(googleCompte)}
         </p>
       ) : null}
       {imageProvider === "nanoBanana2" ? (
