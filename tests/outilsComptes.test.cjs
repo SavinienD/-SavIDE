@@ -34,6 +34,9 @@ test("les réglages disent quel compte sert et quoi connecter", () => {
   assert.match(O.libelleImages("abonnement"), /abonnement ChatGPT/);
   assert.match(O.libelleRecherche("auto", "aucun"), /Exa \(gratuit\)/);
   assert.match(O.libelleRecherche("auto", "abonnement"), /abonnement ChatGPT/);
+  // Abonnement Google lié : recherche Google avant Exa.
+  assert.match(O.libelleRecherche("auto", "aucun", true), /recherche Google de l'abonnement Google lié/);
+  assert.match(O.libelleRecherche("auto", "cle", true), /Recherche Google \(abonnement Google lié\), puis Exa/);
   const section = lire("../src/components/settings/ReplServicesSection.tsx");
   assert.ok(section.includes('["auto", "Automatique"]') && section.includes("data-fournisseur={valeur}"), "bouton Automatique");
   assert.ok(section.includes("libelleImages(") && section.includes("libelleRecherche("), "règle affichée");

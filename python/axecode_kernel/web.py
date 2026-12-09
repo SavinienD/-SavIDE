@@ -4,7 +4,9 @@
 extrait) ou réponse sourcée, selon le fournisseur de Réglages > REPL >
 Recherche web et images. En mode Automatique (par défaut) : OpenAI
 (outil ``web_search``) avec la clé API OpenAI si elle est saisie, sinon avec
-l'abonnement ChatGPT du compte connecté, sinon Exa (gratuit). ``fetch(url)``
+l'abonnement ChatGPT du compte connecté, sinon la recherche Google de
+l'abonnement Google lié (Réglages > Fournisseurs > Google : réponse sourcée),
+sinon Exa (gratuit). ``fetch(url)``
 renvoie le contenu lisible d'une page (HTML converti en Markdown, 64 Ko au
 plus), sans IA ni compte.
 

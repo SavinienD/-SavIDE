@@ -123,7 +123,7 @@ export function ReplServicesSection({ workspacePath }: { workspacePath: string }
         ))}
       </div>
       <p className="axe-repl__muted" data-regle="recherche" data-route={routeRecherche}>
-        {libelleRecherche(webSearchProvider, routeRecherche)}
+        {libelleRecherche(webSearchProvider, routeRecherche, googleCompte !== null)}
       </p>
       {webSearchProvider === "linkup" ? (
         <ApiKeyField

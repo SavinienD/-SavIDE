@@ -1115,6 +1115,16 @@ pub(super) async fn disconnect_anthropic_provider(
     ))
 }
 
+/// Plan, quotas and models of the linked Google subscription (Google card).
+#[tauri::command]
+pub(super) async fn google_abonnement() -> std::result::Result<axecode_google::Overview, String> {
+    let provider = axecode_google::GoogleProvider::from_default_sources().map_err(error_to_string)?;
+    match tokio::time::timeout(std::time::Duration::from_secs(20), provider.overview()).await {
+        Ok(result) => result.map_err(error_to_string),
+        Err(_) => Err("Google ne répond pas (20 s).".into()),
+    }
+}
+
 #[tauri::command]
 pub(super) async fn get_google_provider_status(
     state: State<'_, DesktopState>,

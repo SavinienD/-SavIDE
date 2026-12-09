@@ -266,3 +266,41 @@ async fn reel_long_contexte() {
     assert!(usage.input_tokens >= 100_000, "{} jetons seulement", usage.input_tokens);
     assert!(texte(&reponse).contains("TOURNESOL-8812"), "{}", texte(&reponse));
 }
+
+
+/// Offre, quotas et modèles lus chez Google ; recherche Google (grounding) ;
+/// images : soit une image, soit un message clair en français (500 de Google expliqué).
+#[tokio::test]
+#[ignore]
+async fn abonnement_complet_quotas_recherche_et_images() {
+    if !actif() {
+        return;
+    }
+    let provider = GoogleProvider::from_default_sources().expect("compte Google");
+    let vue = provider.overview().await.expect("abonnement lisible");
+    println!("offre : {:?}", vue.plan);
+    for q in &vue.quotas {
+        println!("quota : {} · {:?} · {:?} · {:?}", q.label, q.detail, q.remaining_fraction, q.reset_time);
+    }
+    println!("conversation : {:?}", vue.chat_models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
+    println!("images : {:?}", vue.image_models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
+    println!("recherche : {:?} ; erreurs : {:?}", vue.search_models, vue.errors);
+    assert!(!vue.quotas.is_empty(), "quotas absents");
+    assert!(vue.quotas.iter().all(|q| q.remaining_fraction.is_some()));
+    assert!(!vue.chat_models.is_empty() && !vue.image_models.is_empty());
+
+    let reponse = provider.web_search("Quelle est la dernière version stable de Rust ?").await.expect("recherche Google");
+    println!("recherche Google ({}) :\n{}", reponse.model, reponse.render());
+    assert!(!reponse.sources.is_empty(), "aucune source");
+
+    let image = provider
+        .generate_image(axecode_google::ImageRequest { prompt: "Une pomme rouge sur une table blanche".into(), ..Default::default() })
+        .await;
+    match image {
+        Ok(r) => println!("IMAGE : {} ({} octets)", r.model, r.images[0].data.len()),
+        Err(err) => {
+            println!("images refusées : {err}");
+            assert!(err.to_string().starts_with("Images (abonnement Google)") || err.to_string().contains("Images (abonnement Google)"), "{err}");
+        }
+    }
+}

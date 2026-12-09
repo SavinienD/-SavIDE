@@ -101,9 +101,10 @@ const CACHE_DIRS: &[&str] = &[
     "component_crx_cache",
     "extensions_crx_cache",
 ];
-/// Browser profiles inside the data folder: their SQLite files belong to the
-/// browser (exclusive locks), copied as plain files.
-const DATA_BROWSER_PROFILES: &[&str] = &["gemini-web/browser-profile"];
+/// Folders of retired features at the root of the data
+/// folder (the dedicated browser profile of « Gemini (app web) »): never
+/// copied, removed at startup by [`remove_retired_data`].
+pub const RETIRED_DATA_DIRS: &[&str] = &["gemini-web"];
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 /// Folder of the free conversations in the data folder
 /// (`axecode_daemon::scratch::SCRATCH_DIR`).
@@ -258,6 +259,11 @@ pub fn run_at_startup() -> Vec<(Part, Report)> {
     }
     if !reports.is_empty() {
         tracing::info!(elapsed_ms = started.elapsed().as_millis() as u64, "data migration done");
+    }
+    // « Gemini (app web) » retired: its session and dedicated
+    // browser profile are removed from the data folder.
+    for dir in remove_retired_data(&axecode_harness::datadir::app_data_dir()) {
+        tracing::info!(dir = %dir.display(), "retired data removed");
     }
     reports
 }
@@ -434,15 +440,17 @@ fn copy_tree(old: &Path, new: &Path, options: &TreeOptions) -> Report {
         .follow_links(false)
         .min_depth(1)
         .into_iter()
-        .filter_entry(|entry| !(entry.file_type().is_dir() && is_cache_dir(&entry.file_name().to_string_lossy())));
+        .filter_entry(|entry| {
+            let dir = entry.file_type().is_dir();
+            let name = entry.file_name().to_string_lossy();
+            !(dir && (is_cache_dir(&name) || (options.data_root && entry.depth() == 1 && RETIRED_DATA_DIRS.contains(&name.as_ref()))))
+        });
     for entry in walker {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
                 let message = format!("{}: {error}", error.path().unwrap_or(old).display());
-                let browser = options.data_root
-                    && error.path().and_then(|p| p.strip_prefix(old).ok()).is_some_and(in_browser_profile);
-                if options.lenient || browser {
+                if options.lenient {
                     report.skipped.push(message);
                 } else {
                     report.errors.push(message);
@@ -480,14 +488,11 @@ fn copy_tree(old: &Path, new: &Path, options: &TreeOptions) -> Report {
         if !file_type.is_file() {
             continue; // socket, pipe...
         }
-        // A browser profile of the data folder: its SQLite files belong to
-        // the browser (exclusive locks), copied as plain files, best effort.
-        let browser = options.data_root && in_browser_profile(relative);
-        let sqlite = options.sqlite && !browser;
+        let sqlite = options.sqlite;
         if sqlite && is_sqlite_sidecar(entry.path()) {
             continue; // copied with its database
         }
-        report.merge(copy_one(entry.path(), &target, sqlite, options.lenient || browser, options.rewrite.as_ref()));
+        report.merge(copy_one(entry.path(), &target, sqlite, options.lenient, options.rewrite.as_ref()));
     }
     for (dir, permissions) in created_dirs.into_iter().rev() {
         let _ = fs::set_permissions(dir, permissions);
@@ -495,10 +500,22 @@ fn copy_tree(old: &Path, new: &Path, options: &TreeOptions) -> Report {
     report
 }
 
-fn in_browser_profile(relative: &Path) -> bool {
-    DATA_BROWSER_PROFILES
-        .iter()
-        .any(|profile| relative.starts_with(Path::new(profile)))
+/// Removes the folders of retired features from the data
+/// folder (`<data>/gemini-web` : session and dedicated browser profile of the
+/// former « Gemini (app web) » provider). Best effort; returns what was removed.
+pub fn remove_retired_data(data_dir: &Path) -> Vec<PathBuf> {
+    let mut removed = Vec::new();
+    for name in RETIRED_DATA_DIRS {
+        let dir = data_dir.join(name);
+        if fs::symlink_metadata(&dir).is_err() {
+            continue;
+        }
+        let gone = if dir.is_dir() { fs::remove_dir_all(&dir) } else { fs::remove_file(&dir) };
+        if gone.is_ok() {
+            removed.push(dir);
+        }
+    }
+    removed
 }
 
 /// Result of one file copy.
@@ -1232,26 +1249,38 @@ mod tests {
     }
 
     #[test]
-    fn skips_runtime_files_and_browser_caches() {
+    fn skips_runtime_files_caches_and_retired_folders() {
         let (_tmp, old, new) = folders();
-        let profile = old.join("gemini-web/browser-profile");
+        let profile = old.join("browser/profile");
         write(&old.join("daemon.json"), "{\"port\":1}");
         write(&old.join("logs/daemon.log"), "log\n");
         write(&old.join("gemini-web/cookies.json"), "{}");
+        write(&old.join("gemini-web/browser-profile/Default/Preferences"), "{}");
         write(&profile.join("SingletonLock"), "x");
         write(&profile.join("Default/Cache/Cache_Data/data_0"), "c");
-        write(&profile.join("Default/Local Storage/leveldb/LOCK"), "");
         write(&profile.join("Default/Local Storage/leveldb/000003.log"), "kv");
         let report = migrate_part(Part::Data, &old, &new).unwrap();
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert!(!new.join("daemon.json").exists(), "never attach to the old daemon");
         assert_eq!(read(&new.join("logs/daemon.log")), "log\n");
-        assert_eq!(read(&new.join("gemini-web/cookies.json")), "{}");
-        let copied = new.join("gemini-web/browser-profile");
+        assert!(!new.join("gemini-web").exists(), "retired Gemini (app web) data is not copied");
+        let copied = new.join("browser/profile");
         assert!(!copied.join("SingletonLock").exists());
         assert!(!copied.join("Default/Cache").exists());
-        assert!(!copied.join("Default/Local Storage/leveldb/LOCK").exists());
         assert_eq!(read(&copied.join("Default/Local Storage/leveldb/000003.log")), "kv");
+    }
+
+    #[test]
+    fn retired_data_is_removed_at_startup() {
+        let (_tmp, old, _new) = folders();
+        write(&old.join("gemini-web/cookies.json"), "{}");
+        write(&old.join("gemini-web/browser-profile/Default/Preferences"), "{}");
+        write(&old.join("sessions/a.jsonl"), "{}\n");
+        let removed = remove_retired_data(&old);
+        assert_eq!(removed, vec![old.join("gemini-web")]);
+        assert!(!old.join("gemini-web").exists());
+        assert!(old.join("sessions/a.jsonl").exists());
+        assert!(remove_retired_data(&old).is_empty());
     }
 
     #[test]

@@ -42,6 +42,10 @@ pub struct WebSearchTool {
     openai_api_url: String,
     chatgpt_url: String,
     exa_url: String,
+    /// Abonnement Google lié (recherche Google) : `None` + `google_default`
+    /// = le compte de Réglages > Fournisseurs > Google ; tests : faux serveur ou aucun.
+    google: Option<std::sync::Arc<axecode_google::GoogleProvider>>,
+    google_default: bool,
 }
 
 impl Default for WebSearchTool {
@@ -72,7 +76,27 @@ impl WebSearchTool {
             openai_api_url: openai_compte::OPENAI_API_RESPONSES_URL.into(),
             chatgpt_url: openai_compte::CHATGPT_RESPONSES_URL.into(),
             exa_url: EXA_MCP_URL.into(),
+            google: None,
+            google_default: true,
         }
+    }
+
+    /// Compte Google à utiliser pour la recherche (tests : faux serveur).
+    pub fn with_google_provider(mut self, provider: Option<std::sync::Arc<axecode_google::GoogleProvider>>) -> Self {
+        self.google_default = false;
+        self.google = provider;
+        self
+    }
+
+    /// Compte Google lié (abonnement), s'il y en a un.
+    fn google_provider(&self) -> Option<std::sync::Arc<axecode_google::GoogleProvider>> {
+        if let Some(provider) = &self.google {
+            return Some(provider.clone());
+        }
+        if !self.google_default || !crate::image::google_subscription_linked() {
+            return None;
+        }
+        axecode_google::GoogleProvider::from_default_sources().ok().map(std::sync::Arc::new)
     }
 
     /// Outil configuré d'après les réglages (fournisseur, clés LinkUp et OpenAI).
@@ -100,6 +124,7 @@ impl WebSearchTool {
         self.openai_api_url = openai_api;
         self.chatgpt_url = chatgpt;
         self.exa_url = exa;
+        self.google_default = false;
         self
     }
 
@@ -178,23 +203,43 @@ impl WebSearchTool {
     }
 
     /// Automatique : clé API OpenAI, sinon abonnement ChatGPT (outil `web_search`
-    /// de l'API Responses) ; sans compte OpenAI ou en cas d'échec, Exa (gratuit).
+    /// de l'API Responses), sinon la recherche Google de l'abonnement Google lié ;
+    /// sans compte ou en cas d'échec, Exa (gratuit).
     async fn search_auto(&self, input: Value) -> Result<String> {
         let route = self.auto_route();
-        if matches!(route, OpenAiRoute::None) {
-            return self.search_classic(input).await;
-        }
-        match self.search_openai(&route, input.clone()).await {
-            Ok(text) => Ok(text),
-            Err(err) => {
-                let exa = self.search_classic(input).await?;
-                Ok(format!(
-                    "(Recherche OpenAI ({}) indisponible : {} — résultats Exa.)\n\n{exa}",
+        let mut notes = Vec::new();
+        if !matches!(route, OpenAiRoute::None) {
+            match self.search_openai(&route, input.clone()).await {
+                Ok(text) => return Ok(text),
+                Err(err) => notes.push(format!(
+                    "Recherche OpenAI ({}) indisponible : {}",
                     route.label(),
                     clip_chars(&err.to_string(), 300).0
-                ))
+                )),
             }
         }
+        if let Some(google) = self.google_provider() {
+            let query = input.get("query").and_then(Value::as_str).unwrap_or_default().to_string();
+            match google.web_search(&query).await {
+                Ok(answer) => {
+                    let text = answer.render();
+                    return Ok(if notes.is_empty() {
+                        text
+                    } else {
+                        format!("({} — recherche Google.)\n\n{text}", notes.join(" ; "))
+                    });
+                }
+                Err(err) => notes.push(format!(
+                    "Recherche Google (abonnement) indisponible : {}",
+                    clip_chars(&axecode_google::images::error_text(&err), 300).0
+                )),
+            }
+        }
+        let exa = self.search_classic(input).await?;
+        if notes.is_empty() {
+            return Ok(exa);
+        }
+        Ok(format!("({} — résultats Exa.)\n\n{exa}", notes.join(" ; ")))
     }
 
     async fn search_openai(&self, route: &OpenAiRoute, input: Value) -> Result<String> {
@@ -1411,6 +1456,55 @@ mod tests {
         let out = tool.run(json!({"query": "rust"})).await;
         assert!(!out.is_error, "{}", out.content);
         assert!(out.content.contains("indisponible") && out.content.contains("Title: Exa"), "{}", out.content);
+    }
+
+    /// Sans compte OpenAI, l'abonnement Google lié cherche avec Google
+    /// (grounding) ; s'il échoue, Exa, en le disant.
+    #[tokio::test]
+    async fn auto_uses_google_search_of_the_linked_subscription() {
+        if !cle_env_absente() {
+            return;
+        }
+        use crate::faux_http::{lancer, Reponse};
+        let dir = tempfile::tempdir().unwrap();
+        let echec = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let echec_srv = echec.clone();
+        let serveur = lancer(move |r, _| {
+            if r.path.ends_with(":fetchAvailableModels") {
+                Reponse::json(json!({"webSearchModelIds": ["gemini-3.5-flash-lite"], "models": {}}))
+            } else if r.path.ends_with(":generateContent") {
+                if echec_srv.load(std::sync::atomic::Ordering::SeqCst) {
+                    Reponse::status(500, r#"{"error":{"code":500,"message":"Internal error encountered.","status":"INTERNAL"}}"#)
+                } else {
+                    Reponse::json(json!({"response": {"candidates": [{"content": {"parts": [{"text": "Rust 1.100.1."}]},
+                        "groundingMetadata": {"webSearchQueries": ["rust version"], "groundingChunks": [{"web": {"uri": "https://exemple.test/r", "title": "rust-lang.org"}}]}}]}}))
+                }
+            } else {
+                exa_sse()
+            }
+        })
+        .await;
+        let b = serveur.base.clone();
+        let credential = axecode_google::auth::Credential::from_oauth_parts("jeton-google", "", i64::MAX / 2, None);
+        let config = axecode_google::GoogleConfig { credential, base_url: format!("{b}/v1internal") };
+        let user = axecode_google::GoogleUserData { project_id: "p-test".into(), user_tier: None, user_tier_name: None };
+        let google = std::sync::Arc::new(axecode_google::GoogleProvider::with_user_data(config, user).unwrap());
+        let tool = WebSearchTool::with_settings(WebSearchProvider::Auto, None)
+            .with_test_endpoints(dir.path().join("absent.json"), format!("{b}/api"), format!("{b}/codex"), format!("{b}/exa"))
+            .with_google_provider(Some(google));
+        let out = tool.run(json!({"query": "dernière version de Rust"})).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.starts_with("Rust 1.100.1."), "{}", out.content);
+        assert!(out.content.contains("- rust-lang.org — https://exemple.test/r"), "{}", out.content);
+        let envoi = serveur.requetes().into_iter().find(|r| r.path.ends_with(":generateContent")).unwrap();
+        let body: Value = serde_json::from_str(&envoi.body).unwrap();
+        assert_eq!(body["model"], "gemini-3.5-flash-lite");
+        assert_eq!(body["request"]["tools"][0], json!({"googleSearch": {}}));
+
+        echec.store(true, std::sync::atomic::Ordering::SeqCst);
+        let out = tool.run(json!({"query": "rust"})).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("Recherche Google (abonnement) indisponible") && out.content.contains("Title: Exa"), "{}", out.content);
     }
 
     #[test]

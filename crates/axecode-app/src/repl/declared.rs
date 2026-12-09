@@ -23,7 +23,6 @@ pub const RESERVED_IDS: &[&str] = &[
     "google",
     "kimi",
     "openrouter",
-    "gemini-web",
 ];
 
 /// Host resolver plus the providers declared in `<data_dir>/providers.json`.
@@ -135,8 +134,22 @@ impl DeclaredProviderResolver {
     }
 }
 
+/// Retired built-in providers and the provider that serves their
+/// conversations now (« Gemini (app web) » → the Google subscription).
+pub const RETIRED_PROVIDERS: &[(&str, &str)] = &[("gemini-web", "google")];
+
+/// Provider that serves `provider_id` today (a retired id is replaced).
+pub fn current_provider_id(provider_id: &str) -> &str {
+    RETIRED_PROVIDERS
+        .iter()
+        .find(|(old, _)| *old == provider_id)
+        .map(|(_, new)| *new)
+        .unwrap_or(provider_id)
+}
+
 impl ProviderResolver for DeclaredProviderResolver {
     fn provider(&self, provider_id: &str) -> Result<Arc<dyn Provider>, String> {
+        let provider_id = current_provider_id(provider_id);
         // Existing providers keep exactly the same behaviour.
         if let Ok(provider) = self.inner.provider(provider_id) {
             return Ok(provider);
@@ -271,6 +284,19 @@ mod tests {
     }
 
     const PROVIDERS_FILE_NAME: &str = "providers.json";
+
+    #[test]
+    fn retired_gemini_web_is_served_by_google() {
+        let dir = data_dir();
+        let host = Arc::new(Host {
+            built: Mutex::new(Vec::new()),
+        });
+        let resolver = DeclaredProviderResolver::load(host.clone(), &dir);
+        let _ = resolver.provider("gemini-web");
+        assert_eq!(host.built.lock().unwrap().as_slice(), ["google"]);
+        assert_eq!(current_provider_id("anthropic"), "anthropic");
+        assert!(!RESERVED_IDS.contains(&"gemini-web"));
+    }
 
     #[test]
     fn declared_model_is_resolvable_and_listed() {

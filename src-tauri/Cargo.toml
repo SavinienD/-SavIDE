@@ -27,7 +27,6 @@ axecode-openrouter = { workspace = true }
 axecode-harness = { workspace = true } # harness
 axecode-daemon = { workspace = true } # daemon
 axecode-repl = { workspace = true } # daemon
-axecode-gemini-web = { workspace = true } # gemini-web
 
 anyhow = { workspace = true }
 base64 = { workspace = true }

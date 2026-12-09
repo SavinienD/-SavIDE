@@ -218,6 +218,83 @@ pub fn parse_image_response(body: &Value) -> Result<(Vec<InlineImage>, Vec<Strin
     Ok((images, notes))
 }
 
+/// What the user reads when Google answers 500 to every image request
+/// (seen on 09/12/2026 on a Google AI Plus account, with every envelope the official client
+/// sends — see the tests of `image_http_error`).
+pub const IMAGE_SERVER_ERROR: &str = "Images (abonnement Google) : Google répond « erreur interne » (HTTP 500) à toute demande d'image de ce compte. C'est un défaut de Google, connu pour les offres Google AI Plus que l'abonnement Antigravity ne reconnaît pas encore (« Antigravity Starter Quota ») : le client officiel Antigravity reçoit la même erreur. Les modèles Gemini de conversation marchent ; réessayez les images plus tard.";
+
+/// An HTTP error of the image route, in French.
+pub fn image_http_error<Tz: chrono::TimeZone>(status: u16, model: &str, body: &str, now: chrono::DateTime<Tz>) -> AppError
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let error = parsed.get("error").unwrap_or(&parsed);
+    let message = error.get("message").and_then(Value::as_str).unwrap_or(body).trim().to_string();
+    match status {
+        401 => AppError::Auth(format!("Images (abonnement Google) : connexion Google expirée, reconnectez Google dans Réglages > Fournisseurs ({message}).")),
+        429 => {
+            let reset = crate::client::quota_reset_from_error_body(body, now.with_timezone(&chrono::Utc));
+            let when = match reset {
+                Some(at) => {
+                    let local = at.with_timezone(&now.timezone());
+                    let hour = local.format("%Hh%M").to_string();
+                    if local.date_naive() == now.date_naive() {
+                        format!("Reprise vers {hour}.")
+                    } else {
+                        format!("Reprise le {} vers {hour}.", local.format("%d/%m"))
+                    }
+                }
+                None => "Google ne donne pas l'heure de reprise ; réessayez plus tard.".to_string(),
+            };
+            AppError::RateLimit(format!("Images (abonnement Google) : quota épuisé pour {model} (HTTP 429). {when}"))
+        }
+        403 => AppError::Unsupported(format!("Images (abonnement Google) : votre offre Google n'autorise pas {model} (HTTP 403 : {message}).")),
+        500..=599 => AppError::Provider(IMAGE_SERVER_ERROR.to_string()),
+        _ => AppError::Provider(format!("Images (abonnement Google) : HTTP {status} pour {model} : {message}")),
+    }
+}
+
+/// One readable error for every model tried (the same message once).
+/// Message of an error without the « provider error: » prefix of its kind.
+pub fn error_text(err: &AppError) -> String {
+    match err {
+        AppError::Auth(m)
+        | AppError::InvalidRequest(m)
+        | AppError::RateLimit(m)
+        | AppError::ContextLength(m)
+        | AppError::Network(m)
+        | AppError::Decode(m)
+        | AppError::Stream(m)
+        | AppError::Unsupported(m)
+        | AppError::Provider(m) => m.clone(),
+        AppError::RetryableStream { message, .. } => message.clone(),
+    }
+}
+
+fn combined_image_error(errors: Vec<(String, AppError)>) -> AppError {
+    let Some((_, first)) = errors.first() else {
+        return AppError::Provider("Images (abonnement Google) : aucun modèle d'image dans l'offre de ce compte.".into());
+    };
+    let first_text = error_text(first);
+    if errors.iter().all(|(_, err)| error_text(err) == first_text) {
+        let models: Vec<&str> = errors.iter().map(|(m, _)| m.as_str()).collect();
+        let text = if models.len() > 1 {
+            format!("{first_text} (modèles essayés : {})", models.join(", "))
+        } else {
+            first_text
+        };
+        return match first {
+            AppError::RateLimit(_) => AppError::RateLimit(text),
+            AppError::Auth(_) => AppError::Auth(text),
+            AppError::Unsupported(_) => AppError::Unsupported(text),
+            _ => AppError::Provider(text),
+        };
+    }
+    let all: Vec<String> = errors.iter().map(|(model, err)| format!("{model} : {}", error_text(err))).collect();
+    AppError::Provider(format!("Images (abonnement Google) refusées : {}", all.join(" ; ")))
+}
+
 /// Whether another image model is worth trying after this error.
 fn try_next_model(err: &AppError) -> bool {
     !matches!(err, AppError::Auth(_) | AppError::Unsupported(_))
@@ -242,7 +319,7 @@ impl GoogleProvider {
         } else {
             self.image_models().await.unwrap_or_default()
         };
-        let mut errors: Vec<String> = Vec::new();
+        let mut errors: Vec<(String, AppError)> = Vec::new();
         for model in image_model_order(&available, request.model.as_deref()) {
             match self
                 .generate_image_with(&user_data.project_id, &model, &request, &aspect_ratio, image_size.as_deref())
@@ -251,17 +328,14 @@ impl GoogleProvider {
                 Ok((images, notes)) => return Ok(ImageResult { model, images, notes }),
                 Err(err) => {
                     let next = try_next_model(&err);
-                    errors.push(format!("{model} : {err}"));
+                    errors.push((model, err));
                     if !next {
                         break;
                     }
                 }
             }
         }
-        Err(AppError::Provider(format!(
-            "génération d'image refusée par l'abonnement Google ({})",
-            errors.join(" ; ")
-        )))
+        Err(combined_image_error(errors))
     }
 
     async fn generate_image_with(
@@ -286,8 +360,10 @@ impl GoogleProvider {
             .unwrap_or(0);
         let body = image_request_body(project, model, &trajectory, now_ms, request, aspect_ratio, image_size);
         let response = self.post_json("generateContent", &body).await?;
-        if !response.status().is_success() {
-            return Err(crate::client::read_http_error(response).await);
+        let status = response.status();
+        if !status.is_success() {
+            let text = response.text().await.unwrap_or_default();
+            return Err(image_http_error(status.as_u16(), model, &text, chrono::Local::now()));
         }
         let value: Value = response
             .json()
@@ -349,6 +425,32 @@ mod tests {
         assert_eq!(image_model_order(&[], None), DEFAULT_IMAGE_MODELS.to_vec());
         let catalogue = json!({"imageGenerationModelIds": [NANO_BANANA_3, "gemini-3.1-flash-image"], "models": {}});
         assert_eq!(parse_image_model_ids(&catalogue), vec![NANO_BANANA_3, "gemini-3.1-flash-image"]);
+    }
+
+    #[test]
+    fn image_errors_in_french() {
+        use chrono::TimeZone;
+        let now = chrono::Utc.with_ymd_and_hms(2026, 12, 9, 14, 0, 0).unwrap();
+        // Exact answers of Google on 09/12/2026 (daily : 500, prod : 429 without details).
+        let internal = r#"{"error":{"code":500,"message":"Internal error encountered.","status":"INTERNAL"}}"#;
+        let err = image_http_error(500, NANO_BANANA_3, internal, now);
+        assert!(matches!(err, AppError::Provider(_)));
+        assert!(err.to_string().contains("défaut de Google"), "{err}");
+        let exhausted = r#"{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}"#;
+        let err = image_http_error(429, NANO_BANANA_3, exhausted, now).to_string();
+        assert!(err.contains("quota épuisé") && err.contains("réessayez plus tard"), "{err}");
+        let with_reset = r#"{"error":{"code":429,"message":"x","details":[{"metadata":{"quotaResetTimeStamp":"2026-12-09T16:30:00Z"}}]}}"#;
+        let err = image_http_error(429, NANO_BANANA_3, with_reset, now).to_string();
+        assert!(err.contains("Reprise vers 16h30"), "{err}");
+        // Same refusal for both models: said once.
+        let both = combined_image_error(vec![
+            (NANO_BANANA_3.into(), image_http_error(500, NANO_BANANA_3, internal, now)),
+            ("gemini-3.1-flash-image".into(), image_http_error(500, "gemini-3.1-flash-image", internal, now)),
+        ])
+        .to_string();
+        assert_eq!(both.matches("défaut de Google").count(), 1, "{both}");
+        assert_eq!(both.matches("provider error").count(), 1, "un seul préfixe : {both}");
+        assert!(both.contains("modèles essayés : gemini-nano-banana-3, gemini-3.1-flash-image"), "{both}");
     }
 
     #[test]

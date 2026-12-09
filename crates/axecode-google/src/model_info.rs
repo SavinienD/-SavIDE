@@ -35,7 +35,14 @@ const ALIASES: &[(&str, &str)] = &[
     ("claude-opus-4-6-thinking", MODEL_ID),
     ("claude-sonnet-4-6", MODEL_ID),
     ("gpt-oss-120b-medium", MODEL_ID),
+    // Models of the retired « Gemini (app web) » provider.
+    ("gemini-argon", MODEL_ID),
+    ("gemini-pro", MODEL_ID),
+    ("gemini-flash", "gemini-3.8-flash-tiered"),
 ];
+
+/// Retired provider whose conversations the Google subscription serves.
+pub const RETIRED_PROVIDER_ID: &str = "gemini-web";
 
 /// Non-Gemini models routed through Antigravity: no Gemini thinkingLevel.
 fn is_foreign_model(model_id: &str) -> bool {
@@ -51,6 +58,9 @@ fn model_info(model_id: &str) -> Option<&'static GoogleModelInfo> {
 /// (announced by the account's model list) is kept as it is.
 pub fn canonical_model(model: &ModelRef) -> ModelRef {
     let mut canonical = model.clone();
+    if canonical.provider == RETIRED_PROVIDER_ID {
+        canonical.provider = "google".into();
+    }
     let name = canonical.name.trim();
     if name.is_empty() {
         canonical.name = MODEL_ID.into();
@@ -137,6 +147,11 @@ mod tests {
         assert_eq!(wire("gemini-3-flash-agent", Effort::Low).0, "gemini-3.8-flash-tiered");
         assert_eq!(wire("claude-opus-4-6-thinking", Effort::High), (MODEL_ID.into(), Some("high")));
         assert_eq!(wire("", Effort::High).0, MODEL_ID);
+        // A conversation of the retired « Gemini (app web) » goes on Google.
+        let old = canonical_model(&ModelRef::new("gemini-web", "gemini-flash"));
+        assert_eq!((old.provider.as_str(), old.name.as_str()), ("google", "gemini-3.8-flash-tiered"));
+        assert_eq!(canonical_model(&ModelRef::new("gemini-web", "gemini-argon")).name, MODEL_ID);
+        assert_eq!(wire("gemini-pro", Effort::High), (MODEL_ID.into(), Some("high")));
     }
 
     #[test]

@@ -16,12 +16,15 @@ export const A_CONNECTER =
   "Connectez ChatGPT dans Réglages > Fournisseurs > OpenAI (l'abonnement est alors utilisé) ou saisissez une clé API OpenAI ci-dessous.";
 
 /// Phrase affichée sous « Recherche web » (fournisseur auto, exa ou linkup).
-export function libelleRecherche(fournisseur: string, route: RouteOpenAi): string {
+/// `googleLie` : la recherche Google de l'abonnement Google lié vient après OpenAI.
+export function libelleRecherche(fournisseur: string, route: RouteOpenAi, googleLie = false): string {
   if (fournisseur === "linkup") return "LinkUp, avec la clé ci-dessous.";
   if (fournisseur === "exa") return "Exa (gratuit, sans compte).";
-  if (route === "cle") return "Utilisé maintenant : OpenAI avec la clé API (outil web_search). Exa si OpenAI ne répond pas.";
-  if (route === "abonnement") return "Utilisé maintenant : abonnement ChatGPT du compte connecté (outil web_search). Exa si OpenAI ne répond pas.";
-  return "Utilisé maintenant : Exa (gratuit). Connectez ChatGPT ou saisissez une clé API OpenAI pour la recherche OpenAI.";
+  const secours = googleLie ? "Recherche Google (abonnement Google lié), puis Exa," : "Exa";
+  if (route === "cle") return `Utilisé maintenant : OpenAI avec la clé API (outil web_search). ${secours} si OpenAI ne répond pas.`;
+  if (route === "abonnement") return `Utilisé maintenant : abonnement ChatGPT du compte connecté (outil web_search). ${secours} si OpenAI ne répond pas.`;
+  if (googleLie) return "Utilisé maintenant : recherche Google de l'abonnement Google lié (réponse sourcée). Exa si Google ne répond pas.";
+  return "Utilisé maintenant : Exa (gratuit). Connectez ChatGPT ou Google, ou saisissez une clé API OpenAI.";
 }
 
 /// Phrase affichée sous « GPT Image 2 » (sans compte OpenAI,

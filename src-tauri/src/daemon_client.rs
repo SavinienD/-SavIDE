@@ -27,10 +27,6 @@ fn daemon_registry() -> Registry {
     if let Ok(provider) = KimiProvider::from_default_sources() {
         providers.insert("kimi".into(), Arc::new(provider));
     }
-    // gemini-web
-    if let Ok(provider) = axecode_gemini_web::GeminiWebProvider::from_default_sources() {
-        providers.insert(axecode_gemini_web::PROVIDER_ID.into(), Arc::new(provider));
-    }
     let openrouter_models = AppStore::open_default()
         .and_then(|store| store.load_openrouter_models())
         .unwrap_or_default();

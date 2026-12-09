@@ -123,7 +123,6 @@ mod daemon_client; // daemon
 mod sans_interface; // mode sans interface : -p / --mode json / --mode acp
 mod freechat; // freechat
 mod gardien_page; // écran noir : rattrapage de la page
-mod gemini_web; // gemini-web
 mod connections; // remote
 mod cloud; // cloud
 mod repl_settings; // repl
@@ -234,10 +233,6 @@ pub fn run() {
     }
     if let Ok(provider) = KimiProvider::from_default_sources() {
         providers.insert("kimi".into(), Arc::new(provider) as Arc<dyn Provider>);
-    }
-    // gemini-web
-    if let Ok(provider) = axecode_gemini_web::GeminiWebProvider::from_default_sources() {
-        providers.insert(axecode_gemini_web::PROVIDER_ID.into(), Arc::new(provider) as Arc<dyn Provider>);
     }
     if let Ok(provider) =
         OpenRouterProvider::from_default_sources(openrouter_capabilities(&openrouter_models))
@@ -453,10 +448,6 @@ pub fn run() {
             daemon_client::daemon_sessions,
             daemon_client::daemon_call,
             daemon_client::queue_push, // file-demon
-            // gemini-web
-            gemini_web::gemini_web_status,
-            gemini_web::gemini_web_login,
-            gemini_web::gemini_web_logout,
             // freechat
             freechat::freechat_index,
             freechat::freechat_open,
@@ -651,6 +642,7 @@ pub fn run() {
             providers::cancel_anthropic_oauth_login,
             providers::disconnect_anthropic_provider,
             providers::get_google_provider_status,
+            providers::google_abonnement,
             providers::start_google_oauth_login,
             providers::cancel_google_oauth_login,
             providers::disconnect_google_provider,

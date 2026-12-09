@@ -27,6 +27,15 @@ test("anciens identifiants Google et Kimi : la conversation s'ouvre sur le rempl
   assert.equal(M.modelIdFromRef({ provider: "google", name: "gemini-4-neon" }), "google:gemini-4-neon", "nouveau : tel quel");
 });
 
+test("Gemini (app web) retiré : la conversation passe sur le modèle Google équivalent", () => {
+  assert.equal(M.modelIdFromRef({ provider: "gemini-web", name: "gemini-argon" }), "google:gemini-4-hydrogen-sonar");
+  assert.equal(M.modelIdFromRef({ provider: "gemini-web", name: "gemini-pro" }), "google:gemini-4-hydrogen-sonar");
+  assert.equal(M.modelIdFromRef({ provider: "gemini-web", name: "gemini-flash" }), "google:gemini-3.8-flash-tiered");
+  assert.equal(M.thinkingFromRef({ provider: "gemini-web", name: "gemini-flash", effort: "low" }), "low");
+  assert.ok(!M.PROVIDERS.some((p) => p.value === "gemini-web"));
+  assert.ok(!M.MODELS.some((m) => m.provider === "gemini-web"));
+});
+
 test("Kimi Code : low / high / max", () => {
   const k = { provider: "kimi", name: "k3.1-pro" };
   assert.equal(M.modelRefWithThinking(k, "max").effort, "max");

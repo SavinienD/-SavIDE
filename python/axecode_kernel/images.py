@@ -10,14 +10,13 @@ données de l'appli (jamais dans le projet).
 
 Fournisseur (Réglages > REPL > Recherche web et images) : par défaut GPT
 Image 2 avec la clé API OpenAI si elle est saisie, sinon l'abonnement
-ChatGPT du compte connecté, sinon Nano Banana 3 par l'abonnement Google
-(aucune clé : d'abord le compte Google lié, Réglages > Fournisseurs > Google,
-puis l'app Gemini, Réglages > Fournisseurs > Gemini (app web)) ; ou Nano
-Banana 3, Nano Banana 2 (clé API) ou une API personnalisée.
-``provider="openai"``, ``"gemini-abonnement"`` (Nano Banana 3, abonnement
-Google), ``"nano-banana"`` (clé API) ou le nom d'une API personnalisée le
-choisit pour un appel ; ``providers()`` liste l'abonnement Google (avec ses
-routes connectées, ou quoi connecter) et les API personnalisées. Retouche avec Nano Banana 3 :
+ChatGPT du compte connecté, sinon Nano Banana 3 par l'abonnement Google lié
+(Réglages > Fournisseurs > Google, aucune clé) ; ou Nano Banana 3, Nano
+Banana 2 (clé API) ou une API personnalisée.
+``provider="openai"``, ``"gemini-abonnement"`` (Nano Banana 3, compte Google
+lié), ``"nano-banana"`` (clé API) ou le nom d'une API personnalisée le choisit
+pour un appel ; ``providers()`` liste l'abonnement Google lié et les API
+personnalisées. Retouche avec Nano Banana 3 :
 ``generate("rends le fond bleu", provider="gemini-abonnement",
 reference_images=["logo.png"])``. Les ``options`` (``n``, ``aspect_ratio``,
 ``image_size``…) partent dans la requête.
@@ -91,5 +90,5 @@ def generate(prompt: str, path: Optional[str] = None, size: Optional[str] = None
 
 
 def providers() -> list:
-    """Fournisseurs de génération : abonnement Google (Nano Banana 3, routes connectées) et API personnalisées (nom, type, modèle, hôte, clé, défaut)."""
+    """Fournisseurs de génération : abonnement Google lié (Nano Banana 3) et API personnalisées (nom, type, modèle, hôte, clé, défaut)."""
     return bridge.call("media.providers", {})

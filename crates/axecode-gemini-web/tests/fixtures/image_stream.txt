@@ -1,7 +1,0 @@
-)]}'
-
-335
-[["wrb.fr", null, "[null, [\"c_fixture1\", \"r_fixture1\"], null, null, [[\"rc_fixture1\", [\"Je crée l'image…\"], null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null]]]"]]
-
-663
-[["wrb.fr", null, "[null, [\"c_fixture1\", \"r_fixture1\"], null, null, [[\"rc_fixture1\", [\"Voici votre image :\\n\\nhttp://googleusercontent.com/image_generation_content/0\\n\"], null, null, null, null, null, null, [2], null, null, null, [null, null, null, null, null, null, null, [[[[null, null, null, [null, null, \"Un chat roux sur un toit, style aquarelle\", \"https://lh3.googleusercontent.com/gg/AxeFixtureImage0123456789abcdef\"]], [\"http://googleusercontent.com/image_generation_content/0\"]]]]], null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null]]]"]]

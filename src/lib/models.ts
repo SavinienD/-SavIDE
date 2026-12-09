@@ -55,11 +55,6 @@ export const PROVIDERS: {
     icon: "simple-icons:google",
   },
   {
-    value: "gemini-web",
-    label: "Gemini (app web)",
-    icon: "simple-icons:googlegemini",
-  },
-  {
     value: "kimi",
     label: "Kimi",
     icon: "local:kimi",
@@ -101,12 +96,6 @@ export const MODELS: ModelEntry[] = [
   { value: "google:gemini-4-hydrogen-sonar", provider: "google", label: "Gemini 4 Hydrogen", thinking: ["low", "medium", "high"], defaultThinking: "high" },
   { value: "google:gemini-3.8-flash-tiered", provider: "google", label: "Gemini 3.8 Flash", thinking: ["low", "medium", "high"], defaultThinking: "high" },
   { value: "google:gemini-3.5-flash-lite", provider: "google", label: "Gemini 3.5 Flash-Lite", thinking: ["minimal", "low", "medium", "high"], defaultThinking: "medium" },
-  // gemini-web — models of the Google AI subscription through
-  // gemini.google.com (ids = app categories, resolved per account at runtime).
-  // Thinking: low = standard, high = extended thinking.
-  { value: "gemini-web:gemini-argon", provider: "gemini-web", label: "Gemini 4 Argon (app web)", thinking: ["low", "high"], defaultThinking: "high" },
-  { value: "gemini-web:gemini-pro", provider: "gemini-web", label: "Gemini 3.1 Pro (app web)", thinking: ["low", "high"], defaultThinking: "high" },
-  { value: "gemini-web:gemini-flash", provider: "gemini-web", label: "Gemini 3.8 Flash (app web)", thinking: ["low", "high"], defaultThinking: "low" },
   // Kimi Code : reasoning_effort low / high / max ; K3.1 Pro toujours avec réflexion.
   { value: "kimi:k3.1-pro", provider: "kimi", label: "Kimi K3.1 Pro", thinking: ["low", "high", "max"], defaultThinking: "high" },
   { value: "kimi:k3.1-pro-highspeed", provider: "kimi", label: "Kimi K3.1 Pro Highspeed", thinking: ["low", "high", "max"], defaultThinking: "high" },
@@ -177,7 +166,22 @@ function openRouterModelEntries(
   }));
 }
 
-export function modelIdFromRef(model: ModelRef | null | undefined): ModelId {
+// « Gemini (app web) » est retiré : ses conversations passent sur le modèle
+// équivalent de l'abonnement Google (même réglage de réflexion).
+const ALIAS_GEMINI_WEB: Record<string, string> = {
+  "gemini-argon": "gemini-4-hydrogen-sonar",
+  "gemini-pro": "gemini-4-hydrogen-sonar",
+  "gemini-flash": "gemini-3.8-flash-tiered",
+};
+
+/** Référence d'un fournisseur retiré → fournisseur qui la sert aujourd'hui. */
+export function modelRefActuel<T extends ModelRef | null | undefined>(model: T): T {
+  if (!model || model.provider !== "gemini-web") return model;
+  return { ...model, provider: "google", name: ALIAS_GEMINI_WEB[model.name] ?? "gemini-4-hydrogen-sonar" };
+}
+
+export function modelIdFromRef(raw: ModelRef | null | undefined): ModelId {
+  const model = modelRefActuel(raw);
   if (model?.provider && model.name) {
     return modelId(model.provider, normalizedModelName(model.provider, model.name));
   }
@@ -193,8 +197,9 @@ export function modelRefFromId(model: ModelId): ModelRef {
 }
 
 export function thinkingFromRef(
-  model: ModelRef | null | undefined,
+  raw: ModelRef | null | undefined,
 ): ThinkingLevel {
+  const model = modelRefActuel(raw);
   if (model?.provider === "google") {
     if (model.name.endsWith("-low")) return "low";
     if (model.name.endsWith("-medium")) return "medium";

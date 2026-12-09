@@ -164,7 +164,7 @@ fn assign_ids(settings: &mut ProviderSettings) {
 }
 
 pub(crate) fn is_native_provider_id(id: &str) -> bool {
-    matches!(id, "anthropic" | "openai" | "google" | "kimi" | "gemini-web") || id == OPENROUTER_PROVIDER_ID
+    matches!(id, "anthropic" | "openai" | "google" | "kimi") || id == OPENROUTER_PROVIDER_ID
 }
 
 fn dialect_for(kind: ProviderKind) -> Dialect {

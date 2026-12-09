@@ -22,7 +22,7 @@ import {
   onTextScaleChange,
 } from "../axe/zoom"; // zoom
 import { CustomProvidersPanel } from "../axe/CustomProvidersPanel"; // providers
-import { GeminiWebCard } from "../axe/GeminiWebCard"; // gemini-web
+import { AbonnementGoogleDetails } from "../axe/AbonnementGoogle";
 import { compteConnecte, type CompteFournisseur } from "../lib/comptesFournisseurs"; // comptes
 import { HarnessBackupSection } from "../axe/HarnessBackupSection"; // cleanup
 import { customModelEntries, providerApi } from "../axe/providers"; // providers
@@ -1824,7 +1824,7 @@ function ProvidersSection({
           id="google"
           name="Google"
           icon="simple-icons:google"
-          description="Connexion OAuth à votre abonnement Google (Google AI) pour les modèles Gemini et les images Nano Banana 3."
+          description="Connexion OAuth à votre abonnement Google (Google AI) : tous les modèles Gemini de votre offre (réflexion, images en entrée), la recherche Google et les images Nano Banana 3."
           status={googleStatus}
           account={compteConnecte(googleStatus)}
           connectedMeta={[googleStatus?.email ? null : "Connecté"]}
@@ -1833,8 +1833,8 @@ function ProvidersSection({
           onConnect={onConnectGoogle}
           onCancel={onCancelGoogle}
           onDisconnect={onDisconnectGoogle}
+          extra={<AbonnementGoogleDetails connecte={Boolean(googleStatus?.connected)} />}
         />
-        <GeminiWebCard /> {/* gemini-web */}
         <ProviderCard
           id="kimi"
           name="Kimi"

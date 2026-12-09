@@ -136,7 +136,6 @@ dependencies = [
  "axecode-app",
  "axecode-core",
  "axecode-daemon",
- "axecode-gemini-web",
  "axecode-google",
  "axecode-harness",
  "axecode-kimi",
@@ -223,7 +222,6 @@ dependencies = [
  "axecode-agents",
  "axecode-core",
  "axecode-daemon",
- "axecode-gemini-web",
  "axecode-google",
  "axecode-harness",
  "axecode-openai",
@@ -297,26 +295,6 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "axecode-gemini-web"
-version = "0.1.94"
-dependencies = [
- "async-trait",
- "axecode-core",
- "base64 0.22.1",
- "directories",
- "futures",
- "rand 0.9.4",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "tokio",
- "tokio-tungstenite",
- "tracing",
- "url",
  "uuid",
 ]
 

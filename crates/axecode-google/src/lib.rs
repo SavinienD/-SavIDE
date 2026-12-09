@@ -1,3 +1,4 @@
+pub mod abonnement;
 pub mod auth;
 pub mod client;
 pub mod images;
@@ -11,5 +12,6 @@ pub use auth::{
     GoogleUserData, PkceCodes,
 };
 pub use client::{parse_available_models, GoogleConfig, GoogleProvider};
+pub use abonnement::{Overview, PlanModel, Quota, SearchAnswer};
 pub use images::{ImageRequest, ImageResult, InlineImage, NANO_BANANA_3};
 pub use model_info::MODEL_ID;

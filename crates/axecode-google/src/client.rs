@@ -494,6 +494,10 @@ impl GoogleProvider {
                 // Clear French message with the time the quota comes back.
                 let text = response.text().await.unwrap_or_default();
                 self.rate_limit_error(&body.model, &text).await
+            } else if status.is_server_error() {
+                // Google's 500 / 503 in French.
+                let text = response.text().await.unwrap_or_default();
+                AppError::Provider(server_error_message(&body.model, status.as_u16(), &text))
             } else {
                 read_http_error(response).await
             };
@@ -619,6 +623,19 @@ pub fn exhausted_model_reset(models: &Value, model: &str) -> Option<chrono::Date
     }
     let at = quota.get("resetTime").and_then(Value::as_str)?;
     chrono::DateTime::parse_from_rfc3339(at).ok().map(|at| at.with_timezone(&chrono::Utc))
+}
+
+/// What the user reads on a 5xx of the Google subscription.
+pub fn server_error_message(model: &str, status: u16, body: &str) -> String {
+    let detail = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(str::to_string))
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| "sans détail".into());
+    let what = if status == 503 { "service de Google momentanément indisponible" } else { "erreur interne de Google" };
+    format!(
+        "Gemini (abonnement Google) : {what} (HTTP {status} : {detail}) pour {model}. Réessayez dans un instant ou choisissez un autre modèle Gemini."
+    )
 }
 
 /// What the user reads on a 429 of the Google subscription.
@@ -1464,6 +1481,13 @@ mod tests_gemini_199 {
         let kept = user_data_from_load(&empty, &saved);
         assert_eq!(kept.user_tier.as_deref(), Some("g1-pro-tier"), "rien lu : l'offre enregistrée reste");
         assert_eq!(kept.project_id, "aicode-consumers");
+    }
+
+    #[test]
+    fn server_errors_in_french() {
+        let m = server_error_message("gemini-3-flash", 500, r#"{"error":{"code":500,"message":"Internal error encountered.","status":"INTERNAL"}}"#);
+        assert!(m.contains("erreur interne de Google (HTTP 500 : Internal error encountered.)"), "{m}");
+        assert!(server_error_message("x", 503, "").contains("momentanément indisponible (HTTP 503 : sans détail)"));
     }
 
     #[test]
