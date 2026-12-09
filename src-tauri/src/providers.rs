@@ -1156,13 +1156,34 @@ pub(super) async fn get_google_provider_status(
         ));
     }
 
-    let auth = load_default_google_auth_status().map_err(error_to_string)?;
+    let mut auth = load_default_google_auth_status().map_err(error_to_string)?;
+    if auth.connected && refresh_google_plan_once().await {
+        auth = load_default_google_auth_status().map_err(error_to_string)?;
+    }
     let state = if auth.connected {
         "connected"
     } else {
         "disconnected"
     };
     Ok(google_provider_status_from_auth(auth, state, None, None))
+}
+
+/// The plan shown on the Google card is read again from Google once per
+/// process (and after each sign-in): a saved « Google AI Pro » stays wrong after a change of
+/// plan otherwise (the account is Google AI Plus today).
+static GOOGLE_PLAN_CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+async fn refresh_google_plan_once() -> bool {
+    if GOOGLE_PLAN_CHECKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
+    let Ok(provider) = axecode_google::GoogleProvider::from_default_sources() else {
+        return false;
+    };
+    matches!(
+        tokio::time::timeout(Duration::from_secs(8), provider.refresh_account()).await,
+        Ok(Ok(_))
+    )
 }
 
 #[tauri::command]
@@ -1202,10 +1223,15 @@ pub(super) async fn start_google_oauth_login(
             run_google_oauth_server(listener, redirect_uri, oauth_state, pkce, cancel).await;
         let login_outcome = match result {
             Ok(()) => match install_google_provider(&providers) {
-                Ok(()) => GoogleLoginOutcome {
-                    success: true,
-                    error: None,
-                },
+                Ok(()) => {
+                    // Plan of the account just connected, read now.
+                    GOOGLE_PLAN_CHECKED.store(false, std::sync::atomic::Ordering::SeqCst);
+                    let _ = refresh_google_plan_once().await;
+                    GoogleLoginOutcome {
+                        success: true,
+                        error: None,
+                    }
+                }
                 Err(err) => GoogleLoginOutcome {
                     success: false,
                     error: Some(err),

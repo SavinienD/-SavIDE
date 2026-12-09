@@ -221,6 +221,7 @@ impl Provider for GeminiWebProvider {
             thinking,
             client_session: &self.client_session,
             temporary: true,
+            files: &[],
         });
         let path = host::rpc_path(protocol::GENERATE_URL, &page.tokens, self.next_reqid(), &[]);
         let form = vec![("at".to_string(), page.tokens.at.clone()), ("f.req".to_string(), freq)];
@@ -421,6 +422,273 @@ impl Provider for GeminiWebProvider {
     }
 }
 
+// ----- Images (Nano Banana) through the app -----------------------------------
+
+/// An image to edit or to use as a reference.
+#[derive(Debug, Clone)]
+pub struct WebImageInput {
+    pub media_type: String,
+    pub data: Vec<u8>,
+    pub file_name: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WebImageRequest {
+    pub prompt: String,
+    pub aspect_ratio: Option<String>,
+    pub references: Vec<WebImageInput>,
+    /// Model of the app (`gemini-pro`…); by default the most capable one offered.
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WebImage {
+    pub media_type: String,
+    pub data: Vec<u8>,
+    /// `full` (original), `2048` (large preview) or `preview`.
+    pub size: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub struct WebImageResult {
+    pub images: Vec<WebImage>,
+    /// Model of the app used (label).
+    pub model: String,
+    /// Text of the reply, placeholders removed.
+    pub text: String,
+}
+
+const IMAGE_TIMEOUT: Duration = Duration::from_secs(240);
+
+/// Model used to draw: the one asked, else the most capable text model of the account (the app
+/// picks its image model, Nano Banana, from it).
+fn image_model<'a>(models: &'a [WebModel], wanted: Option<&str>) -> Result<&'a WebModel> {
+    if let Some(name) = wanted.map(str::trim).filter(|n| !n.is_empty()) {
+        return resolve_model(models, name);
+    }
+    for key in ["argon", "pro", "think", "advanced"] {
+        if let Some(model) = models.iter().find(|m| m.slug.contains(key) || m.label.to_lowercase().contains(key)) {
+            return Ok(model);
+        }
+    }
+    models.first().ok_or_else(|| AppError::Provider("Gemini web : aucun modèle proposé à ce compte.".into()))
+}
+
+/// Shared provider of this process (one browser for chat and images).
+static SHARED: std::sync::OnceLock<StdMutex<Option<Arc<GeminiWebProvider>>>> = std::sync::OnceLock::new();
+
+/// A Gemini (app web) session is saved (no network access).
+pub fn is_connected() -> bool {
+    CookieJar::load_default().is_some_and(|jar| jar.is_logged_in())
+}
+
+impl GeminiWebProvider {
+    /// The process-wide provider (created on first use), so that every image
+    /// request reuses the same browser and its inactivity watchdog.
+    pub fn shared() -> Result<Arc<Self>> {
+        if !is_connected() {
+            return Err(not_connected());
+        }
+        let slot = SHARED.get_or_init(|| StdMutex::new(None));
+        let mut guard = slot.lock().map_err(|_| AppError::Provider("Gemini web : état verrouillé.".into()))?;
+        Ok(guard.get_or_insert_with(|| Arc::new(Self::new())).clone())
+    }
+
+    /// Asks the app for an image (Nano Banana of the subscription), with the
+    /// images to edit attached, and downloads the result at full size with the session of the
+    /// dedicated profile.
+    pub async fn generate_image(&self, request: WebImageRequest) -> Result<WebImageResult> {
+        let prompt_text = request.prompt.trim();
+        if prompt_text.is_empty() {
+            return Err(AppError::InvalidRequest("prompt is required".into()));
+        }
+        let page = self.host.page().await?;
+        let status = self.user_status(&page, false).await?;
+        let model = image_model(&status.models, request.model.as_deref())?.clone();
+        let mut files = Vec::new();
+        for (index, reference) in request.references.iter().enumerate() {
+            let name = if reference.file_name.trim().is_empty() {
+                format!("image-{}.{}", index + 1, reference.media_type.rsplit('/').next().unwrap_or("png"))
+            } else {
+                reference.file_name.clone()
+            };
+            let id = page.upload(&reference.data, &name, &reference.media_type).await?;
+            files.push((id, name));
+        }
+        let prompt = protocol::image_prompt(prompt_text, request.aspect_ratio.as_deref(), !files.is_empty());
+        let pointer = ChatPointer::default();
+        let (extra_headers, freq) = protocol::generate_payload(&protocol::GenerateRequest {
+            prompt: &prompt,
+            language: &page.tokens.language,
+            pointer: &pointer,
+            model: &model,
+            capacity: status.capacity,
+            thinking: 1,
+            client_session: &self.client_session,
+            temporary: true,
+            files: &files,
+        });
+        let path = host::rpc_path(protocol::GENERATE_URL, &page.tokens, self.next_reqid(), &[]);
+        let form = vec![("at".to_string(), page.tokens.at.clone()), ("f.req".to_string(), freq)];
+        let mut chunks = page.post_stream(&path, &extra_headers, &form).await?;
+        let mut parser = FrameParser::default();
+        let mut collected = ImageReply::default();
+        loop {
+            let message = match tokio::time::timeout(IMAGE_TIMEOUT, chunks.recv()).await {
+                Ok(Some(message)) => message,
+                Ok(None) => return Err(AppError::Stream("Gemini web : navigateur fermé pendant la création de l'image.".into())),
+                Err(_) => return Err(AppError::Stream("Gemini web : pas d'image après 4 minutes.".into())),
+            };
+            if let Some(error) = message.get("error").and_then(Value::as_str) {
+                return Err(AppError::Network(format!("Gemini web : requête échouée : {error}")));
+            }
+            if let Some(code) = message.get("status").and_then(Value::as_u64) {
+                if code != 200 {
+                    *self.status.lock().await = None;
+                    return Err(match code {
+                        429 => AppError::RateLimit("Gemini web : trop de requêtes (429). Réessayez dans quelques minutes.".into()),
+                        401 | 403 => AppError::Auth(
+                            "Gemini web : session refusée. Connectez Gemini (app web) dans Réglages > Fournisseurs.".into(),
+                        ),
+                        other => AppError::Provider(format!("Gemini web : HTTP {other}.")),
+                    });
+                }
+                continue;
+            }
+            if message.get("done").is_some() {
+                break;
+            }
+            let Some(text) = message.get("chunk").and_then(Value::as_str) else { continue };
+            for part in parser.feed(text) {
+                collected.absorb(&protocol::frame_update(&part), &model.label)?;
+            }
+        }
+        if collected.images.is_empty() {
+            let said = protocol::strip_artifacts(&collected.text);
+            return Err(AppError::Provider(if said.is_empty() {
+                "Gemini web : la réponse ne contient aucune image (refus de Google ou format de l'app changé).".into()
+            } else {
+                format!("Gemini web : pas d'image dans la réponse. Gemini a répondu : {}", said.chars().take(400).collect::<String>())
+            }));
+        }
+        let mut images = Vec::new();
+        let mut last_error = None;
+        for generated in &collected.images {
+            match self.download_image(&page, &collected.pointer, generated).await {
+                Ok(image) => images.push(image),
+                Err(err) => last_error = Some(err),
+            }
+        }
+        if images.is_empty() {
+            return Err(last_error.unwrap_or_else(|| AppError::Provider("Gemini web : image non téléchargée.".into())));
+        }
+        Ok(WebImageResult { images, model: model.label.clone(), text: protocol::strip_artifacts(&collected.text) })
+    }
+
+    /// Original file (RPC `c8o8Fe`, then the two redirections the app follows), else the
+    /// 2048 px preview, else the preview as given.
+    async fn download_image(&self, page: &ReadyPage, pointer: &ChatPointer, image: &protocol::GeneratedImage) -> Result<WebImage> {
+        if let Some(image_id) = image.image_id.as_deref().filter(|_| !pointer.rid.is_empty()) {
+            match self.full_size_url(page, pointer, image_id).await {
+                Ok(Some(url)) => match fetch_image(page, &url).await {
+                    Ok((media_type, data)) => return Ok(WebImage { media_type, data, size: "full" }),
+                    Err(err) => tracing::info!(error = %err, "gemini-web full-size image not downloaded"),
+                },
+                Ok(None) => {}
+                Err(err) => tracing::info!(error = %err, "gemini-web full-size url unavailable"),
+            }
+        }
+        if let Ok((media_type, data)) = fetch_image(page, &protocol::large_preview_url(&image.url)).await {
+            return Ok(WebImage { media_type, data, size: "2048" });
+        }
+        let (media_type, data) = fetch_image(page, &image.url).await?;
+        Ok(WebImage { media_type, data, size: "preview" })
+    }
+
+    async fn full_size_url(&self, page: &ReadyPage, pointer: &ChatPointer, image_id: &str) -> Result<Option<String>> {
+        let path = host::rpc_path(
+            protocol::BATCH_URL,
+            &page.tokens,
+            self.next_reqid(),
+            &[("rpcids", protocol::RPC_FULL_SIZE_IMAGE), ("source-path", "/app")],
+        );
+        let headers = vec![
+            (protocol::MODEL_HEADER.to_string(), protocol::batch_model_header(&self.client_session)),
+            ("x-goog-ext-73010989-jspb".to_string(), "[0]".to_string()),
+        ];
+        let payload = protocol::full_size_payload(pointer, image_id);
+        let (status, body) = page
+            .post(&path, &headers, &protocol::batch_form(protocol::RPC_FULL_SIZE_IMAGE, &payload, &page.tokens.at))
+            .await?;
+        if status != 200 {
+            return Ok(None);
+        }
+        let frames = FrameParser::default().feed(&body);
+        let Some(original) = protocol::rpc_bodies(&frames, protocol::RPC_FULL_SIZE_IMAGE)
+            .into_iter()
+            .find_map(|b| protocol::parse_full_size(&b))
+        else {
+            return Ok(None);
+        };
+        // The original answers with the address of the file, twice (as gemini_webapi does).
+        let mut url = format!("{original}=d-I?alr=yes");
+        for _ in 0..2 {
+            let (code, body) = page.download(&url).await?;
+            let next = String::from_utf8_lossy(&body).trim().to_string();
+            if code != 200 || !next.starts_with("http") {
+                return Ok(None);
+            }
+            url = next;
+        }
+        Ok(Some(url))
+    }
+}
+
+/// Downloads an image and checks that the bytes are one.
+async fn fetch_image(page: &ReadyPage, url: &str) -> Result<(String, Vec<u8>)> {
+    let (status, data) = page.download(url).await?;
+    match protocol::image_media_type(&data) {
+        Some(media_type) if status == 200 || status == 0 => Ok((media_type.to_string(), data)),
+        _ => Err(AppError::Provider(format!("Gemini web : téléchargement de l'image refusé (HTTP {status}, {} octets).", data.len()))),
+    }
+}
+
+/// What the streamed frames of an image request said, kept up to date frame after frame.
+#[derive(Default)]
+struct ImageReply {
+    pointer: ChatPointer,
+    text: String,
+    images: Vec<protocol::GeneratedImage>,
+}
+
+impl ImageReply {
+    fn absorb(&mut self, update: &protocol::FrameUpdate, model: &str) -> Result<()> {
+        if let Some(code) = update.error_code {
+            let message = protocol::error_message(code, model);
+            return Err(match code {
+                1037 | 1060 => AppError::RateLimit(message),
+                _ => AppError::Provider(message),
+            });
+        }
+        if let Some(cid) = &update.cid {
+            self.pointer.cid = cid.clone();
+        }
+        if let Some(rid) = &update.rid {
+            self.pointer.rid = rid.clone();
+        }
+        if let Some(rcid) = &update.rcid {
+            self.pointer.rcid = rcid.clone();
+        }
+        if let Some(text) = &update.text {
+            self.text = text.clone();
+        }
+        if !update.images.is_empty() {
+            self.images = update.images.clone();
+        }
+        Ok(())
+    }
+}
+
 /// Connection state shown in Settings.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -493,6 +761,28 @@ mod tests {
         assert_eq!(thinking_level(Some(Effort::Low)), 1);
         assert_eq!(thinking_level(Some(Effort::High)), 2);
         assert_eq!(thinking_level(None), 2);
+    }
+
+    #[test]
+    fn image_reply_keeps_pointer_text_and_images() {
+        let mut reply = ImageReply::default();
+        for part in FrameParser::default().feed(include_str!("../tests/fixtures/image_stream.txt")) {
+            reply.absorb(&protocol::frame_update(&part), "Pro").unwrap();
+        }
+        assert_eq!(reply.pointer, ChatPointer { cid: "c_fixture1".into(), rid: "r_fixture1".into(), rcid: "rc_fixture1".into() });
+        assert_eq!(reply.images.len(), 1);
+        let quota = protocol::FrameUpdate { error_code: Some(1037), ..Default::default() };
+        assert!(matches!(reply.absorb(&quota, "Pro"), Err(AppError::RateLimit(_))));
+    }
+
+    #[test]
+    fn image_model_prefers_the_most_capable() {
+        let m = |slug: &str, label: &str| WebModel { id: slug.into(), slug: slug.into(), label: label.into(), description: String::new(), number: 1 };
+        let models = vec![m("gemini-fast", "Rapide"), m("gemini-pro", "3.1 Pro")];
+        assert_eq!(image_model(&models, None).unwrap().slug, "gemini-pro");
+        assert_eq!(image_model(&models, Some("gemini-fast")).unwrap().slug, "gemini-fast");
+        assert_eq!(image_model(&models[..1], None).unwrap().slug, "gemini-fast");
+        assert!(image_model(&[], None).is_err());
     }
 
     #[test]

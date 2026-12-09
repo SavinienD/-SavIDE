@@ -312,7 +312,7 @@ impl BrowserHost {
             let probe = conn
                 .eval(
                     &session,
-                    "JSON.stringify({href: location.href, g: (window.WIZ_global_data && WIZ_global_data.SNlM0e) ? {at: WIZ_global_data.SNlM0e, bl: WIZ_global_data.cfb2h || null, sid: WIZ_global_data.FdrFJe || null, hl: WIZ_global_data.TuX5cc || 'fr'} : null, ready: document.readyState})",
+                    "JSON.stringify({href: location.href, g: (window.WIZ_global_data && WIZ_global_data.SNlM0e) ? {at: WIZ_global_data.SNlM0e, bl: WIZ_global_data.cfb2h || null, sid: WIZ_global_data.FdrFJe || null, hl: WIZ_global_data.TuX5cc || 'fr', push: WIZ_global_data.qKIAYe || null} : null, ready: document.readyState})",
                     false,
                     Duration::from_secs(10),
                 )
@@ -327,6 +327,7 @@ impl BrowserHost {
                     build_label: g.get("bl").and_then(Value::as_str).map(str::to_string),
                     session_id: g.get("sid").and_then(Value::as_str).map(str::to_string),
                     language: g.get("hl").and_then(Value::as_str).unwrap_or("fr").to_string(),
+                    push_id: g.get("push").and_then(Value::as_str).filter(|p| !p.is_empty()).map(str::to_string),
                 };
                 // Bindings do not survive the initial cross-site navigation:
                 // (re)install it on the loaded document (idempotent).
@@ -425,6 +426,105 @@ impl ReadyPage {
             });
         }
         Ok(rx)
+    }
+}
+
+impl ReadyPage {
+    /// Downloads `url` through the browser's network stack with the profile's
+    /// cookies (`Network.loadNetworkResource`: no CORS, redirects followed), else by a `fetch` in
+    /// the page. Returns the HTTP status and the body bytes.
+    pub async fn download(&self, url: &str) -> Result<(u16, Vec<u8>)> {
+        match self.load_network_resource(url).await {
+            Ok(found) => Ok(found),
+            Err(err) => {
+                tracing::info!(error = %err, "loadNetworkResource failed, trying fetch in the page");
+                self.fetch_bytes(url).await
+            }
+        }
+    }
+
+    async fn load_network_resource(&self, url: &str) -> Result<(u16, Vec<u8>)> {
+        use base64::Engine as _;
+        let tree = self.conn.call("Page.getFrameTree", json!({}), Some(&self.session), Duration::from_secs(10)).await?;
+        let frame = tree.pointer("/frameTree/frame/id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let mut params = json!({"url": url, "options": {"disableCache": false, "includeCredentials": true}});
+        if !frame.is_empty() {
+            params["frameId"] = json!(frame);
+        }
+        let loaded = self
+            .conn
+            .call("Network.loadNetworkResource", params, Some(&self.session), Duration::from_secs(90))
+            .await?;
+        let resource = loaded.get("resource").cloned().unwrap_or_default();
+        let status = resource.get("httpStatusCode").and_then(Value::as_u64).unwrap_or(0) as u16;
+        if resource.get("success").and_then(Value::as_bool) != Some(true) {
+            let reason = resource.get("netErrorName").and_then(Value::as_str).unwrap_or("échec");
+            return Err(AppError::Network(format!("Gemini web : téléchargement refusé ({reason}, HTTP {status}).")));
+        }
+        let handle = resource
+            .get("stream")
+            .and_then(Value::as_str)
+            .ok_or_else(|| AppError::Network("Gemini web : téléchargement sans contenu.".into()))?
+            .to_string();
+        let mut bytes = Vec::new();
+        for _ in 0..4096 {
+            let chunk = self
+                .conn
+                .call("IO.read", json!({"handle": handle, "size": 1_048_576}), Some(&self.session), Duration::from_secs(30))
+                .await?;
+            let data = chunk.get("data").and_then(Value::as_str).unwrap_or("");
+            if chunk.get("base64Encoded").and_then(Value::as_bool) == Some(true) {
+                bytes.extend(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(data)
+                        .map_err(|err| AppError::Decode(format!("Gemini web : image illisible : {err}")))?,
+                );
+            } else {
+                bytes.extend_from_slice(data.as_bytes());
+            }
+            if chunk.get("eof").and_then(Value::as_bool) == Some(true) {
+                break;
+            }
+        }
+        let _ = self.conn.call("IO.close", json!({"handle": handle}), Some(&self.session), Duration::from_secs(5)).await;
+        Ok((status, bytes))
+    }
+
+    async fn fetch_bytes(&self, url: &str) -> Result<(u16, Vec<u8>)> {
+        use base64::Engine as _;
+        let script = format!(
+            "(async () => {{ const r = await fetch({url}, {{credentials: 'include'}}); const b = new Uint8Array(await r.arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768)); return JSON.stringify({{status: r.status, b64: btoa(s)}}); }})()",
+            url = json!(url),
+        );
+        let value = self.conn.eval(&self.session, &script, true, Duration::from_secs(90)).await?;
+        let parsed: Value = value.as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(parsed.get("b64").and_then(Value::as_str).unwrap_or(""))
+            .map_err(|err| AppError::Decode(format!("Gemini web : image illisible : {err}")))?;
+        Ok((parsed.get("status").and_then(Value::as_u64).unwrap_or(0) as u16, bytes))
+    }
+
+    /// Sends an image to Google's upload service from the page (as the app
+    /// does for an attachment); returns the file id put in the prompt.
+    pub async fn upload(&self, data: &[u8], file_name: &str, media_type: &str) -> Result<String> {
+        use base64::Engine as _;
+        let push_id = self.tokens.push_id.clone().unwrap_or_else(|| crate::protocol::DEFAULT_PUSH_ID.to_string());
+        let script = format!(
+            "(async () => {{ const bin = atob({data}); const bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); const form = new FormData(); form.append('file', new Blob([bytes], {{type: {mime}}}), {name}); const r = await fetch({url}, {{method: 'POST', headers: {{'Push-ID': {push}, 'X-Tenant-Id': 'bard-storage'}}, body: form}}); return JSON.stringify({{status: r.status, body: await r.text()}}); }})()",
+            data = json!(base64::engine::general_purpose::STANDARD.encode(data)),
+            mime = json!(media_type),
+            name = json!(file_name),
+            url = json!(crate::protocol::UPLOAD_URL),
+            push = json!(push_id),
+        );
+        let value = self.conn.eval(&self.session, &script, true, Duration::from_secs(120)).await?;
+        let parsed: Value = value.as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+        let status = parsed.get("status").and_then(Value::as_u64).unwrap_or(0);
+        let body = parsed.get("body").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if status != 200 || body.is_empty() {
+            return Err(AppError::Provider(format!("Gemini web : envoi de l'image refusé (HTTP {status}).")));
+        }
+        Ok(body)
     }
 }
 

@@ -10,6 +10,7 @@ description = "Headless desktop runtime for SavIDE"
 axecode-core = { workspace = true }
 axecode-openai = { workspace = true }
 axecode-google = { workspace = true }
+axecode-gemini-web = { workspace = true } # Images par l'app Gemini
 axecode-harness = { workspace = true } # rlm
 axecode-repl = { workspace = true } # repl
 axecode-agents = { workspace = true } # ds16

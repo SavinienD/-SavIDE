@@ -702,8 +702,17 @@ fn to_wire_message(message: &ChatMessage, cache: bool) -> Result<Option<wire::Wi
                 }
             }
             Part::Thinking { text, meta } => {
+                // Only Claude's own signatures are replayed: the reasoning of
+                // Gemini (`provider: google`) after a Claude → Gemini → Claude switch carries a
+                // Google signature that Anthropic refuses (400 « Invalid signature »).
+                let foreign = meta
+                    .as_ref()
+                    .and_then(|meta| meta.get("provider"))
+                    .and_then(|value| value.as_str())
+                    .is_some_and(|provider| !provider.is_empty() && provider != "anthropic");
                 let signature = meta
                     .as_ref()
+                    .filter(|_| !foreign)
                     .and_then(|meta| meta.get("signature"))
                     .and_then(|value| value.as_str());
                 if let Some(signature) = signature {
@@ -1006,6 +1015,65 @@ mod tests {
     use axecode_core::{ChatMessage, Part, Role, ToolResultImage};
 
     use super::*;
+
+    /// Conversation RÉELLE (09/12/2026) : début écrit par Claude, suite par
+    /// Gemini 3 Flash (abonnement Google, appel d'outil + résultat) ; ce que Claude recevrait.
+    #[test]
+    fn real_claude_then_gemini_transcript_is_valid_for_claude() {
+        let transcript: Vec<ChatMessage> =
+            serde_json::from_str(include_str!("../tests/fixtures/claude_gemini_claude.json")).unwrap();
+        let mut uses = Vec::new();
+        let mut results = Vec::new();
+        let mut signatures = Vec::new();
+        for message in &transcript {
+            let Some(wire) = to_wire_message(message, false).unwrap() else { continue };
+            for part in &wire.content {
+                match part {
+                    wire::WirePart::ToolUse { id, .. } => uses.push(id.to_string()),
+                    wire::WirePart::ToolResult { tool_use_id, .. } => results.push(tool_use_id.to_string()),
+                    wire::WirePart::Thinking { signature, .. } => signatures.push(signature.to_string()),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(uses.len(), 2, "{uses:?}");
+        let unique: std::collections::HashSet<_> = uses.iter().collect();
+        assert_eq!(unique.len(), uses.len(), "ids uniques");
+        assert!(uses.iter().all(|id| id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')), "{uses:?}");
+        assert_eq!(results, uses, "chaque résultat suit son appel");
+        assert_eq!(signatures.len(), 1, "seule la réflexion de Claude est rejouée");
+    }
+
+    /// Claude → Gemini → Claude : la réflexion de Gemini (signature Google)
+    /// n'est pas rejouée à Claude ; celle de Claude l'est ; les appels de Gemini gardent leur id.
+    #[test]
+    fn gemini_reasoning_is_not_replayed_to_claude() {
+        let message = ChatMessage {
+            role: Role::Assistant,
+            parts: vec![
+                Part::Thinking { text: "Claude pense".into(), meta: Some(serde_json::json!({"provider": "anthropic", "signature": "sig-claude"})) },
+                Part::Thinking { text: "Gemini pense".into(), meta: Some(serde_json::json!({"provider": "google", "signature": "sig-gemini"})) },
+                Part::Text { text: "Je calcule.".into(), meta: Some(serde_json::json!({"provider": "google", "signature": "sig-gemini-texte"})) },
+                Part::ToolCall {
+                    id: "addition__call_google_1_0a1b2c3d".into(),
+                    name: "addition".into(),
+                    input: serde_json::json!({"a": 1, "b": 2}),
+                    meta: Some(serde_json::json!({"provider": "google", "raw_id": "call_google_1_0a1b2c3d", "signature": "sig-appel"})),
+                },
+            ],
+        };
+        let wire = to_wire_message(&message, false).unwrap().unwrap();
+        let signatures: Vec<&str> = wire
+            .content
+            .iter()
+            .filter_map(|part| match part {
+                wire::WirePart::Thinking { signature, .. } => Some(*signature),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(signatures, ["sig-claude"]);
+        assert!(wire.content.iter().any(|part| matches!(part, wire::WirePart::ToolUse { id, .. } if *id == "addition__call_google_1_0a1b2c3d")));
+    }
 
     /// Fake Anthropic endpoint: an API-key request must not pose as Claude
     /// Code (claude-cli user-agent), or the API refuses it for lack of credit.

@@ -80,9 +80,9 @@ export function GeminiWebCard() {
             </span>
           </div>
           <p>
-            Utilise votre abonnement Google AI via gemini.google.com (Gemini 4 Argon, 3.1 Pro, 3.8 Flash).
-            Connexion une seule fois dans une fenêtre Chrome dédiée ; SavIDE la réutilise ensuite en arrière-plan.
-            Non officiel : l'outil python est imité par du texte.
+            Utilise votre abonnement Google AI via gemini.google.com : les modèles de votre offre et les images
+            Nano Banana. Connexion une seule fois dans une fenêtre Chrome dédiée, qui se ferme toute seule une fois
+            connecté ; SavIDE la réutilise ensuite en arrière-plan. Non officiel : l'outil python est imité par du texte.
           </p>
           {busy === "login" && (
             <div className="settings-pane__provider-meta">

@@ -1,3 +1,7 @@
+Nouveautés
+- Navigateur : plusieurs onglets, pilotables par l'IA.
+- Images Nano Banana 3 avec l'abonnement Google.
 Changements
-- Plus de notifications.
-- Dictée : vocabulaire appris de vos messages, minuscules comprises.
+- Compte Google affiché avec son offre.
+Corrections
+- Gemini : quota expliqué, retour vers Claude fiable.

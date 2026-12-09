@@ -1,0 +1,109 @@
+[
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "text": "Calcule 1234 + 4321 avec l'outil addition."
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "thinking",
+        "text": "Je dois utiliser l'outil addition.",
+        "meta": {
+          "provider": "anthropic",
+          "signature": "EqQBCkYIBxgCKkDfauxsignatureanthropic"
+        }
+      },
+      {
+        "type": "text",
+        "text": "J'appelle l'outil."
+      },
+      {
+        "type": "tool_call",
+        "id": "toolu_01AbCdEfGh",
+        "name": "addition",
+        "input": {
+          "a": 1234,
+          "b": 4321
+        }
+      }
+    ]
+  },
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "tool_result",
+        "tool_call_id": "toolu_01AbCdEfGh",
+        "content": "5555",
+        "is_error": false
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "text",
+        "text": "Résultat : 5555."
+      }
+    ]
+  },
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "text": "Maintenant ajoute 45 au résultat précédent avec l'outil, puis donne la somme."
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "tool_call",
+        "id": "addition__call_12684285394716709642",
+        "name": "addition",
+        "input": {
+          "a": 5555,
+          "b": 45
+        },
+        "meta": {
+          "provider": "google",
+          "raw_id": "call_12684285394716709642",
+          "signature": "EqsBCqgBAVjVB3uGgppA9uX+LSc1d/whOuBeva0tl71ZooZ6D9hcHCECboAr8hG3FMbWbUwjMDS9mxgoYPOEJ8bNLo4/IdS40aZSq0ygTJeGHtqDfVuvq20yn2WXPDihlZgDDl68uMcuQrWZx+FqAZtwI2DsS71btpofjogVWZ1fpl1f70d6sPc/rJSuMDnfXdRncyf1YaUi4ykMHDk3joDU7HoAY0Mx2IPkiKX5"
+        }
+      }
+    ]
+  },
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "tool_result",
+        "tool_call_id": "addition__call_12684285394716709642",
+        "content": "5600",
+        "is_error": false
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "text",
+        "text": "La somme de 5555 et 45 est 5600.",
+        "meta": {
+          "provider": "google",
+          "trace_id": "bbafbf8eba9a582a"
+        }
+      }
+    ]
+  }
+]

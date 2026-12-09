@@ -58,7 +58,13 @@ pub struct GoogleProvider {
     config: GoogleConfig,
     http: reqwest::Client,
     user_data: Mutex<Option<GoogleUserData>>,
+    /// Last time the plan was read from Google (`loadCodeAssist`): the saved
+    /// plan is checked again once per process and every 6 h (a plan can change: Pro → Plus).
+    user_data_checked: Mutex<Option<std::time::Instant>>,
 }
+
+/// How long the plan read from Google is trusted.
+const USER_DATA_RECHECK: Duration = Duration::from_secs(6 * 3600);
 
 // No token in debug output.
 impl std::fmt::Debug for GoogleProvider {
@@ -78,6 +84,7 @@ impl GoogleProvider {
             config,
             http,
             user_data: Mutex::new(user_data),
+            user_data_checked: Mutex::new(None),
         })
     }
 
@@ -91,6 +98,8 @@ impl GoogleProvider {
         let provider = Self::new(config)?;
         *provider.user_data.try_lock().map_err(|_| AppError::Provider("user data locked".into()))? =
             Some(user_data);
+        *provider.user_data_checked.try_lock().map_err(|_| AppError::Provider("user data locked".into()))? =
+            Some(std::time::Instant::now());
         Ok(provider)
     }
 
@@ -139,16 +148,62 @@ impl GoogleProvider {
     }
 
     async fn ensure_user_data(&self) -> Result<GoogleUserData> {
-        if let Some(user_data) = self.user_data.lock().await.clone() {
-            return Ok(user_data);
+        let cached = self.user_data.lock().await.clone();
+        if let Some(user_data) = cached {
+            let fresh = self.user_data_checked.lock().await.is_some_and(|at| at.elapsed() < USER_DATA_RECHECK);
+            if fresh || !self.uses_google_servers() {
+                return Ok(user_data);
+            }
+            // Saved plan checked again (it may be stale: Google AI Pro saved,
+            // Google AI Plus today). On failure the saved data is kept.
+            return Ok(self.revalidate_user_data(user_data).await);
         }
+        self.refresh_account().await
+    }
 
-        let user_data = self.setup_user().await?;
-        if let Err(err) = save_default_user_data(&user_data) {
+    /// Reads the project and the plan from Google now (`loadCodeAssist`), saves
+    /// them next to the tokens (the Settings card shows the plan) and returns them.
+    pub async fn refresh_account(&self) -> Result<GoogleUserData> {
+        let cached = self.user_data.lock().await.clone();
+        let user_data = match cached {
+            Some(cached) => self.revalidate_user_data(cached).await,
+            None => {
+                let user_data = self.setup_user().await?;
+                self.store_user_data(&user_data).await;
+                user_data
+            }
+        };
+        Ok(user_data)
+    }
+
+    async fn store_user_data(&self, user_data: &GoogleUserData) {
+        if let Err(err) = save_default_user_data(user_data) {
             tracing::warn!(error = %err, "failed to persist Antigravity user data");
         }
         *self.user_data.lock().await = Some(user_data.clone());
-        Ok(user_data)
+        *self.user_data_checked.lock().await = Some(std::time::Instant::now());
+    }
+
+    /// Plan and project read again; the saved ones stay when Google does not answer.
+    async fn revalidate_user_data(&self, cached: GoogleUserData) -> GoogleUserData {
+        let env_project = google_project_from_env().ok().flatten();
+        match self.load_code_assist(env_project.or_else(|| Some(cached.project_id.clone()))).await {
+            Ok(load) => {
+                let updated = user_data_from_load(&load, &cached);
+                self.store_user_data(&updated).await;
+                updated
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "Antigravity plan not checked; saved plan kept");
+                *self.user_data_checked.lock().await = Some(std::time::Instant::now());
+                cached
+            }
+        }
+    }
+
+    /// Real Google endpoints (tests point the provider to a local fake server).
+    fn uses_google_servers(&self) -> bool {
+        [BASE_URL, PROD_BASE_URL, SANDBOX_BASE_URL, AUTOPUSH_BASE_URL].contains(&self.config.base_url.as_str())
     }
 
     async fn setup_user(&self) -> Result<GoogleUserData> {
@@ -435,7 +490,13 @@ impl GoogleProvider {
                 return Ok(response);
             }
             let status = response.status();
-            let err = read_http_error(response).await;
+            let err = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                // Clear French message with the time the quota comes back.
+                let text = response.text().await.unwrap_or_default();
+                self.rate_limit_error(&body.model, &text).await
+            } else {
+                read_http_error(response).await
+            };
             if matches!(
                 status,
                 reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::NOT_FOUND
@@ -458,6 +519,156 @@ impl GoogleProvider {
             return Err(err);
         }
         Err(last_error.unwrap_or_else(|| AppError::Provider("Antigravity request failed".into())))
+    }
+}
+
+impl GoogleProvider {
+    /// 429: when the quota of the model comes back (error details, else the
+    /// model's `quotaInfo` when it is used up), written in French for the user.
+    async fn rate_limit_error(&self, model: &str, body: &str) -> AppError {
+        let now = chrono::Utc::now();
+        let mut reset = quota_reset_from_error_body(body, now);
+        if reset.is_none() {
+            if let Ok(Ok(models)) =
+                tokio::time::timeout(Duration::from_secs(8), self.fetch_available_models_body()).await
+            {
+                reset = exhausted_model_reset(&models, model);
+            }
+        }
+        AppError::RateLimit(rate_limit_message(model, reset, chrono::Local::now()))
+    }
+}
+
+/// Reset time announced by a 429 body: `quotaResetTimeStamp`, `quotaResetDelay`
+/// or `retryDelay` of the details, else « reset after 1h2m3s » in the message.
+pub fn quota_reset_from_error_body(
+    body: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    let error = value.get("error").unwrap_or(&value);
+    let details = error.get("details").and_then(Value::as_array).cloned().unwrap_or_default();
+    for detail in &details {
+        let metadata = detail.get("metadata");
+        if let Some(stamp) = metadata.and_then(|m| m.get("quotaResetTimeStamp")).and_then(Value::as_str) {
+            if let Ok(at) = chrono::DateTime::parse_from_rfc3339(stamp) {
+                return Some(at.with_timezone(&chrono::Utc));
+            }
+        }
+        if let Some(delay) = metadata.and_then(|m| m.get("quotaResetDelay")).and_then(Value::as_str) {
+            if let Some(delay) = parse_duration(delay) {
+                return Some(now + delay);
+            }
+        }
+    }
+    for detail in &details {
+        if let Some(delay) = detail.get("retryDelay").and_then(Value::as_str).and_then(parse_duration) {
+            return Some(now + delay);
+        }
+    }
+    let message = error.get("message").and_then(Value::as_str).unwrap_or_default();
+    let lower = message.to_ascii_lowercase();
+    let start = lower.find("reset after ")? + "reset after ".len();
+    let token: String = message[start..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '.').collect();
+    parse_duration(token.trim_end_matches('.')).map(|delay| now + delay)
+}
+
+/// `1h2m3.5s`, `3600s`, `45m`, `250ms` → duration.
+fn parse_duration(text: &str) -> Option<chrono::Duration> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut total_ms = 0f64;
+    let mut number = String::new();
+    let mut chars = text.chars().peekable();
+    let mut seen = false;
+    while let Some(c) = chars.next() {
+        if c.is_ascii_digit() || c == '.' {
+            number.push(c);
+            continue;
+        }
+        let value: f64 = number.parse().ok()?;
+        number.clear();
+        let unit_ms = match c {
+            'h' => 3_600_000.0,
+            'm' if chars.peek() == Some(&'s') => {
+                chars.next();
+                1.0
+            }
+            'm' => 60_000.0,
+            's' => 1_000.0,
+            _ => return None,
+        };
+        total_ms += value * unit_ms;
+        seen = true;
+    }
+    if !number.is_empty() {
+        return None;
+    }
+    seen.then(|| chrono::Duration::milliseconds(total_ms.round() as i64))
+}
+
+/// Reset time of a model whose quota is used up (`remainingFraction` 0) in `fetchAvailableModels`.
+/// A model with quota left answered 429 because of a short rate limit: no time then.
+pub fn exhausted_model_reset(models: &Value, model: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let quota = models.get("models")?.get(model)?.get("quotaInfo")?;
+    let remaining = quota.get("remainingFraction").and_then(Value::as_f64).unwrap_or(0.0);
+    if remaining > 0.001 {
+        return None;
+    }
+    let at = quota.get("resetTime").and_then(Value::as_str)?;
+    chrono::DateTime::parse_from_rfc3339(at).ok().map(|at| at.with_timezone(&chrono::Utc))
+}
+
+/// What the user reads on a 429 of the Google subscription.
+pub fn rate_limit_message<Tz: chrono::TimeZone>(
+    model: &str,
+    reset: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<Tz>,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    match reset {
+        Some(at) => {
+            let local = at.with_timezone(&now.timezone());
+            let hour = local.format("%Hh%M").to_string();
+            let when = if local.date_naive() == now.date_naive() {
+                format!("vers {hour}")
+            } else {
+                format!("le {} vers {hour}", local.format("%d/%m"))
+            };
+            format!(
+                "Gemini (abonnement Google) : quota épuisé pour {model}. Reprise {when}. En attendant, choisissez un autre modèle Gemini."
+            )
+        }
+        None => format!(
+            "Gemini (abonnement Google) : trop de requêtes pour {model} (limite de Google). Réessayez dans une minute ou choisissez un autre modèle Gemini."
+        ),
+    }
+}
+
+/// Project and plan read from `loadCodeAssist` (paid plan first: « g1-plus-tier »),
+/// the saved values filling what Google left out.
+fn user_data_from_load(load: &wire::LoadCodeAssistResponse, cached: &GoogleUserData) -> GoogleUserData {
+    let project_id = load
+        .cloudaicompanion_project
+        .clone()
+        .and_then(|project| project.into_id())
+        .unwrap_or_else(|| cached.project_id.clone());
+    let tier = load
+        .paid_tier
+        .as_ref()
+        .filter(|tier| tier.id.is_some())
+        .or(load.current_tier.as_ref());
+    match tier {
+        Some(tier) => GoogleUserData {
+            project_id,
+            user_tier: tier.id.clone().or_else(|| cached.user_tier.clone()),
+            user_tier_name: tier.name.clone(),
+        },
+        None => GoogleUserData { project_id, ..cached.clone() },
     }
 }
 
@@ -1183,5 +1394,84 @@ mod tests {
         assert_eq!(models[2].available, Some(true));
         assert_eq!(models[2].context_window, Some(1_048_576));
         assert_eq!(models[2].images, Some(true));
+    }
+}
+
+
+#[cfg(test)]
+mod tests_gemini_199 {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn utc(s: &str) -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc)
+    }
+
+    #[test]
+    fn rate_limit_with_reset_time_from_details() {
+        let now = utc("2026-12-09T12:00:00Z");
+        let body = r#"{"error":{"code":429,"message":"You have exhausted your capacity on this model.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXHAUSTED","metadata":{"model":"gemini-3-flash","quotaResetDelay":"2h3m4.5s","quotaResetTimeStamp":"2026-12-09T14:03:04Z"}},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"7384.5s"}]}}"#;
+        assert_eq!(quota_reset_from_error_body(body, now), Some(utc("2026-12-09T14:03:04Z")));
+        let delay_only = r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"90s"}]}}"#;
+        assert_eq!(quota_reset_from_error_body(delay_only, now), Some(utc("2026-12-09T12:01:30Z")));
+        let in_message = r#"{"error":{"code":429,"message":"Quota exceeded. Your quota will reset after 1h30m.","status":"RESOURCE_EXHAUSTED"}}"#;
+        assert_eq!(quota_reset_from_error_body(in_message, now), Some(utc("2026-12-09T13:30:00Z")));
+        // Corps réel du 09/12/2026 (images, prod) : aucun détail.
+        let bare = r#"{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}"#;
+        assert_eq!(quota_reset_from_error_body(bare, now), None);
+    }
+
+    #[test]
+    fn rate_limit_message_in_french_with_local_hour() {
+        let paris = chrono::FixedOffset::east_opt(3600).unwrap();
+        let now = paris.with_ymd_and_hms(2026, 12, 9, 13, 0, 0).unwrap();
+        let same_day = rate_limit_message("gemini-3-flash", Some(utc("2026-12-09T14:03:04Z")), now);
+        assert!(same_day.contains("quota épuisé pour gemini-3-flash") && same_day.contains("Reprise vers 15h03"), "{same_day}");
+        let other_day = rate_limit_message("gemini-3-flash", Some(utc("2026-12-15T20:51:03Z")), now);
+        assert!(other_day.contains("Reprise le 15/12 vers 21h51"), "{other_day}");
+        let unknown = rate_limit_message("gemini-3-flash", None, now);
+        assert!(unknown.contains("Réessayez dans une minute"), "{unknown}");
+    }
+
+    #[test]
+    fn quota_info_reset_only_when_used_up() {
+        let models = json!({"models": {
+            "gemini-3-flash": {"quotaInfo": {"remainingFraction": 0.96, "resetTime": "2026-12-15T20:51:03Z"}},
+            "gemini-4-hydrogen-sonar": {"quotaInfo": {"resetTime": "2026-12-09T18:00:00Z"}}
+        }});
+        assert_eq!(exhausted_model_reset(&models, "gemini-3-flash"), None, "quota restant : limite courte");
+        assert_eq!(exhausted_model_reset(&models, "gemini-4-hydrogen-sonar"), Some(utc("2026-12-09T18:00:00Z")));
+        assert_eq!(exhausted_model_reset(&models, "absent"), None);
+    }
+
+    #[test]
+    fn paid_plan_read_from_load_code_assist() {
+        // Réponse réelle (09/12/2026, compte Google AI Plus) : currentTier free-tier, paidTier g1-plus-tier.
+        let load: wire::LoadCodeAssistResponse = serde_json::from_value(json!({
+            "currentTier": {"id": "free-tier", "name": "Antigravity"},
+            "cloudaicompanionProject": "aicode-consumers",
+            "paidTier": {"id": "g1-plus-tier", "name": "Antigravity Starter Quota"}
+        }))
+        .unwrap();
+        let saved = GoogleUserData { project_id: "aicode-consumers".into(), user_tier: Some("g1-pro-tier".into()), user_tier_name: Some("Google AI Pro".into()) };
+        let fresh = user_data_from_load(&load, &saved);
+        assert_eq!(fresh.user_tier.as_deref(), Some("g1-plus-tier"));
+        assert_eq!(
+            crate::auth::plan_label(fresh.user_tier.as_deref(), fresh.user_tier_name.as_deref()).as_deref(),
+            Some("Google AI Plus")
+        );
+        let empty: wire::LoadCodeAssistResponse = serde_json::from_value(json!({})).unwrap();
+        let kept = user_data_from_load(&empty, &saved);
+        assert_eq!(kept.user_tier.as_deref(), Some("g1-pro-tier"), "rien lu : l'offre enregistrée reste");
+        assert_eq!(kept.project_id, "aicode-consumers");
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(parse_duration("1h2m3.5s"), Some(chrono::Duration::milliseconds(3_723_500)));
+        assert_eq!(parse_duration("250ms"), Some(chrono::Duration::milliseconds(250)));
+        assert_eq!(parse_duration("45m"), Some(chrono::Duration::minutes(45)));
+        assert_eq!(parse_duration("abc"), None);
+        assert_eq!(parse_duration("12"), None);
     }
 }

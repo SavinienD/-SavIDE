@@ -256,7 +256,11 @@ pub async fn refresh_cookies() -> Result<CookieJar> {
 /// Shows a browser window on Google sign-in and waits until the account is
 /// signed in (or `timeout`). The window closes itself once done.
 pub async fn login(timeout: Duration) -> Result<CookieJar> {
-    let profile = profile_dir()?;
+    login_in(profile_dir()?, timeout, false).await
+}
+
+/// Sign-in on `profile` (headless only in the tests: same detection).
+pub(crate) async fn login_in(profile: PathBuf, timeout: Duration, headless: bool) -> Result<CookieJar> {
     // A running instance is usually SavIDE's headless one: close it so that the
     // sign-in window is visible.
     if let Some(mut cdp) = running(&profile).await {
@@ -268,7 +272,7 @@ pub async fn login(timeout: Duration) -> Result<CookieJar> {
             }
         }
     }
-    let (child, cdp) = launch(&profile, false, LOGIN_URL).await?;
+    let (child, cdp) = launch(&profile, headless, LOGIN_URL).await?;
     let (child, mut cdp, launched) = (Some(child), cdp, true);
     let deadline = tokio::time::Instant::now() + timeout;
     let result = loop {
@@ -307,6 +311,81 @@ pub fn logout() -> Result<()> {
             .map_err(|err| AppError::Provider(format!("Gemini web : profil non supprimé (navigateur encore ouvert ?) : {err}")))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests_reel {
+    //! Essai RÉEL (navigateur Chromium, réseau, aucun compte) :
+    //! `AXECODE_GEMINI_WEB_REEL=1 AXECODE_GEMINI_WEB_BROWSER=<chrome> cargo test -p axecode-gemini-web reel_ -- --ignored --nocapture`.
+    use super::*;
+
+    fn actif() -> bool {
+        std::env::var("AXECODE_GEMINI_WEB_REEL").is_ok_and(|v| v == "1")
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn reel_profil_dedie_page_de_connexion_puis_detection_seule() {
+        if !actif() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("axecode-gweb-{}", uuid::Uuid::new_v4().simple()));
+        let profile = dir.join("browser-profile");
+
+        // 1. Le profil dédié s'ouvre sur la page de connexion Google (sans se connecter).
+        let (child, mut cdp) = launch(&profile, true, LOGIN_URL).await.expect("navigateur lancé");
+        let mut page = (String::new(), String::new());
+        for _ in 0..60 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let targets = cdp.call("Target.getTargets", json!({})).await.unwrap_or_default();
+            if let Some(found) = targets
+                .get("targetInfos")
+                .and_then(Value::as_array)
+                .and_then(|list| list.iter().find(|t| t.get("type").and_then(Value::as_str) == Some("page")))
+            {
+                page = (
+                    found.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
+                    found.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+                );
+                if page.0.contains("accounts.google.com") && !page.1.is_empty() {
+                    break;
+                }
+            }
+        }
+        println!("page ouverte : {} — « {} »", page.0, page.1);
+        assert!(page.0.contains("accounts.google.com"), "{page:?}");
+        assert!(!cdp.google_cookies().await.unwrap().is_logged_in(), "pas connecté");
+        shutdown(child, cdp).await;
+
+        // 2. La fin de connexion est vue toute seule : cookies de session posés pendant
+        //    l'attente (valeurs factices), la fenêtre se ferme et la session est rendue.
+        let attente = tokio::spawn(login_in(profile.clone(), Duration::from_secs(90), true));
+        let ws = loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if let Some(ws) = read_active_port(&profile) {
+                if Cdp::connect(&ws).await.is_ok() {
+                    break ws;
+                }
+            }
+        };
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let mut autre = Cdp::connect(&ws).await.unwrap();
+        let cookie = |name: &str| json!({"name": name, "value": "essai-factice", "domain": ".google.com", "path": "/", "secure": true, "httpOnly": true, "expires": (now_ms() / 1000 + 3600) as f64});
+        autre
+            .call("Storage.setCookies", json!({"cookies": [cookie("__Secure-1PSID"), cookie("__Secure-1PSIDTS")]}))
+            .await
+            .expect("cookies posés");
+        let jar = tokio::time::timeout(Duration::from_secs(40), attente)
+            .await
+            .expect("connexion vue à temps")
+            .unwrap()
+            .expect("session rendue");
+        println!("connexion détectée : {} cookies d'authentification", jar.cookies.len());
+        assert_eq!(jar.cookies.get("__Secure-1PSID").map(String::as_str), Some("essai-factice"));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(running(&profile).await.is_none(), "fenêtre refermée toute seule");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// 0.1.75 : aucun lancement de processus n'ouvre de fenetre console sous Windows.

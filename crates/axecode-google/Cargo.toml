@@ -11,6 +11,7 @@ axecode-core = { workspace = true }
 
 async-trait = { workspace = true }
 base64 = { workspace = true }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] } # Heure de reprise d'un quota
 bytes = { workspace = true }
 directories = { workspace = true }
 eventsource-stream = { workspace = true }

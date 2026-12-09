@@ -58,6 +58,39 @@ pub struct CreateImageTool {
     /// Réglages > Fournisseurs ; `google_default = false` (tests) = aucun.
     google: Option<Arc<axecode_google::GoogleProvider>>,
     google_default: bool,
+    /// 2e route : l'app Gemini (profil dédié) ; `None` + `gemini_web_default`
+    /// = la session de Réglages > Fournisseurs > Gemini (app web) si elle est enregistrée.
+    gemini_web: Option<Arc<dyn GeminiWebImages>>,
+    gemini_web_default: bool,
+}
+
+/// Création d'images par l'app Gemini (abonnement Google AI) ; remplaçable
+/// dans les tests.
+#[async_trait::async_trait]
+pub trait GeminiWebImages: Send + Sync + std::fmt::Debug {
+    async fn generate(
+        &self,
+        request: axecode_gemini_web::WebImageRequest,
+    ) -> axecode_core::Result<axecode_gemini_web::WebImageResult>;
+}
+
+/// La session Gemini (app web) enregistrée, partagée par le processus.
+#[derive(Debug)]
+struct SessionGeminiWeb;
+
+#[async_trait::async_trait]
+impl GeminiWebImages for SessionGeminiWeb {
+    async fn generate(
+        &self,
+        request: axecode_gemini_web::WebImageRequest,
+    ) -> axecode_core::Result<axecode_gemini_web::WebImageResult> {
+        axecode_gemini_web::GeminiWebProvider::shared()?.generate_image(request).await
+    }
+}
+
+/// Une session Gemini (app web) est-elle enregistrée ?
+pub fn gemini_web_connected() -> bool {
+    axecode_gemini_web::is_connected()
 }
 
 impl CreateImageTool {
@@ -100,6 +133,8 @@ impl CreateImageTool {
             custom_provider: None,
             google: None,
             google_default: true,
+            gemini_web: None,
+            gemini_web_default: true,
         }
     }
 
@@ -127,14 +162,31 @@ impl CreateImageTool {
         self.openai_images_url = images_url;
         self.chatgpt_url = chatgpt_url;
         self.google_default = false;
+        self.gemini_web_default = false;
         self
     }
 
     /// Compte Google à utiliser (tests : faux serveur).
     pub fn with_google_provider(mut self, provider: Option<Arc<axecode_google::GoogleProvider>>) -> Self {
         self.google_default = false;
+        self.gemini_web_default = false;
         self.google = provider;
         self
+    }
+
+    /// Route de l'app Gemini à utiliser (tests : faux).
+    pub fn with_gemini_web(mut self, route: Option<Arc<dyn GeminiWebImages>>) -> Self {
+        self.gemini_web_default = false;
+        self.gemini_web = route;
+        self
+    }
+
+    /// Route de l'app Gemini, si une session est enregistrée.
+    fn gemini_web_route(&self) -> Option<Arc<dyn GeminiWebImages>> {
+        if let Some(route) = &self.gemini_web {
+            return Some(route.clone());
+        }
+        (self.gemini_web_default && gemini_web_connected()).then(|| Arc::new(SessionGeminiWeb) as Arc<dyn GeminiWebImages>)
     }
 
     /// Compte Google lié (abonnement), s'il y en a un.
@@ -342,7 +394,7 @@ impl CreateImageTool {
         ) {
             OpenAiRoute::ApiKey(key) => key,
             // Sans compte OpenAI, l'abonnement Google lié (Nano Banana 3).
-            OpenAiRoute::None if self.google_provider().is_some() => {
+            OpenAiRoute::None if self.google_provider().is_some() || self.gemini_web_route().is_some() => {
                 return self
                     .create_google_image(GoogleImageInput {
                         prompt: prompt.to_string(),
@@ -822,9 +874,13 @@ impl CreateImageTool {
         if prompt.is_empty() {
             bail!("prompt is required");
         }
-        let Some(provider) = self.google_provider() else {
+        // Deux routes de l'abonnement Google, dans l'ordre : Antigravity
+        // (compte Google lié), puis l'app Gemini (profil dédié, Réglages > Gemini (app web)).
+        let antigravity = self.google_provider();
+        let web = self.gemini_web_route();
+        if antigravity.is_none() && web.is_none() {
             bail!("Génération d'images impossible : {GOOGLE_A_CONNECTER}");
-        };
+        }
         let mut references = Vec::new();
         for path in &input.reference_images {
             let full = if std::path::Path::new(path).is_absolute() {
@@ -836,32 +892,92 @@ impl CreateImageTool {
             let mime_type = detect_image_media_type(&data)
                 .map(str::to_string)
                 .unwrap_or_else(|| "image/png".into());
-            references.push(axecode_google::InlineImage { mime_type, data });
+            let file_name = full.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            references.push((mime_type, data, file_name));
         }
-        let request = axecode_google::ImageRequest {
-            prompt,
-            model: input.model.clone(),
-            aspect_ratio: input.aspect_ratio.clone(),
-            image_size: input.image_size.clone(),
-            references,
-        };
-        let aspect_ratio = request.aspect_ratio.clone().unwrap_or_else(|| "1:1".into());
-        let edition = !request.references.is_empty();
-        let result = provider
-            .generate_image(request)
-            .await
-            .map_err(|err| anyhow::anyhow!("Nano Banana (abonnement Google) : {err}"))?;
+        let aspect_ratio = input.aspect_ratio.clone().unwrap_or_else(|| "1:1".into());
+        let edition = !references.is_empty();
 
+        let mut antigravity_error = None;
+        if let Some(provider) = antigravity {
+            let request = axecode_google::ImageRequest {
+                prompt: prompt.clone(),
+                model: input.model.clone(),
+                aspect_ratio: input.aspect_ratio.clone(),
+                image_size: input.image_size.clone(),
+                references: references
+                    .iter()
+                    .map(|(mime_type, data, _)| axecode_google::InlineImage { mime_type: mime_type.clone(), data: data.clone() })
+                    .collect(),
+            };
+            match provider.generate_image(request).await {
+                Ok(result) => {
+                    let images = result.images.into_iter().map(|item| (item.mime_type, item.data)).collect();
+                    return self
+                        .google_images_output(&result.model, "Google subscription", images, &aspect_ratio, edition, result.notes)
+                        .await;
+                }
+                Err(err) => antigravity_error = Some(err.to_string()),
+            }
+        }
+        let Some(web) = web else {
+            bail!(
+                "Nano Banana (abonnement Google) : {}. Connectez Gemini (app web) dans Réglages > Fournisseurs pour créer les images par l'app Gemini.",
+                antigravity_error.unwrap_or_default()
+            );
+        };
+        let request = axecode_gemini_web::WebImageRequest {
+            prompt,
+            aspect_ratio: input.aspect_ratio.clone(),
+            references: references
+                .into_iter()
+                .map(|(media_type, data, file_name)| axecode_gemini_web::WebImageInput { media_type, data, file_name })
+                .collect(),
+            model: None,
+        };
+        match web.generate(request).await {
+            Ok(result) => {
+                let mut notes = Vec::new();
+                if let Some(err) = &antigravity_error {
+                    notes.push(format!("Antigravity indisponible pour les images ({err}) : image créée par l'app Gemini."));
+                }
+                if !result.text.trim().is_empty() {
+                    notes.push(result.text.clone());
+                }
+                let sizes: Vec<&str> = result.images.iter().map(|image| image.size).collect();
+                notes.push(format!("taille téléchargée : {}", sizes.join(", ")));
+                let model = format!("Nano Banana (app Gemini, {})", result.model);
+                let images = result.images.into_iter().map(|image| (image.media_type, image.data)).collect();
+                self.google_images_output(&model, "Google subscription (Gemini app)", images, &aspect_ratio, edition, notes)
+                    .await
+            }
+            Err(err) => match antigravity_error {
+                Some(first) => bail!("Nano Banana (abonnement Google) : Antigravity : {first} ; app Gemini : {err}"),
+                None => bail!("Nano Banana (app Gemini) : {err}"),
+            },
+        }
+    }
+
+    /// Images de l'abonnement Google enregistrées et décrites au modèle.
+    async fn google_images_output(
+        &self,
+        model: &str,
+        source: &str,
+        items: Vec<(String, Vec<u8>)>,
+        aspect_ratio: &str,
+        edition: bool,
+        notes: Vec<String>,
+    ) -> Result<ToolRunResult> {
         let mut file_changes = Vec::new();
         let _write_permit = self.acquire_write_permit().await?;
         let mut images = Vec::new();
-        for (idx, item) in result.images.iter().enumerate() {
-            let image_format = image_format_for_bytes_or_media_type(&item.data, &item.mime_type);
-            let relative_path = self.save_image(&item.data, image_format.extension, idx)?;
+        for (idx, (mime_type, data)) in items.iter().enumerate() {
+            let image_format = image_format_for_bytes_or_media_type(data, mime_type);
+            let relative_path = self.save_image(data, image_format.extension, idx)?;
             file_changes.push(FileChange {
                 relative_path: relative_path.clone(),
                 kind: FileChangeKind::Added,
-                summary: format!("Added generated image ({} bytes)", item.data.len()),
+                summary: format!("Added generated image ({} bytes)", data.len()),
                 binary: true,
                 added_lines: 0,
                 removed_lines: 0,
@@ -875,8 +991,7 @@ impl CreateImageTool {
             });
         }
         let mut output = format!(
-            "model: {}\nsource: Google subscription\nimages: {}\naspect_ratio: {aspect_ratio}",
-            result.model,
+            "model: {model}\nsource: {source}\nimages: {}\naspect_ratio: {aspect_ratio}",
             images.len()
         );
         if edition {
@@ -891,9 +1006,9 @@ impl CreateImageTool {
                 }
             }
         }
-        if !result.notes.is_empty() {
+        if !notes.is_empty() {
             output.push_str("\n\nnotes:\n");
-            output.push_str(&result.notes.join("\n\n---\n\n"));
+            output.push_str(&notes.join("\n\n---\n\n"));
         }
         output.push_str("\n\n[Image jointe en visuel.]");
         file_changes.retain(|c| !std::path::Path::new(&c.relative_path).is_absolute());
@@ -956,8 +1071,9 @@ struct GoogleImageInput {
 }
 
 /// Dire quoi connecter quand aucun compte Google n'est lié.
+/// La route de l'app Gemini d'abord (c'est elle qui crée les images de l'offre).
 pub const GOOGLE_A_CONNECTER: &str =
-    "aucun compte Google lié : connectez Google dans Réglages > Fournisseurs > Google (abonnement Google AI).";
+    "aucun accès Google connecté. Connectez Gemini (app web) dans Réglages > Fournisseurs (images Nano Banana de l'abonnement Google AI), ou Google dans Réglages > Fournisseurs > Google.";
 
 /// Un compte Google est-il lié (Réglages > Fournisseurs) ?
 pub fn google_subscription_linked() -> bool {
@@ -1484,6 +1600,113 @@ mod tests {
         let user = axecode_google::GoogleUserData { project_id: "aicode-consumers".into(), user_tier: None, user_tier_name: None };
         let provider = Arc::new(axecode_google::GoogleProvider::with_user_data(config, user).unwrap());
         (serveur, provider)
+    }
+
+    // 2e route : l'app Gemini (faux, aucun appel réel).
+    #[derive(Debug)]
+    struct FauxGeminiWeb {
+        reponse: std::result::Result<Vec<u8>, String>,
+        vus: std::sync::Mutex<Vec<axecode_gemini_web::WebImageRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl GeminiWebImages for FauxGeminiWeb {
+        async fn generate(
+            &self,
+            request: axecode_gemini_web::WebImageRequest,
+        ) -> axecode_core::Result<axecode_gemini_web::WebImageResult> {
+            self.vus.lock().unwrap().push(request);
+            match &self.reponse {
+                Ok(data) => Ok(axecode_gemini_web::WebImageResult {
+                    images: vec![axecode_gemini_web::WebImage { media_type: "image/png".into(), data: data.clone(), size: "full" }],
+                    model: "3.1 Pro".into(),
+                    text: "Voici votre image.".into(),
+                }),
+                Err(message) => Err(axecode_core::AppError::Provider(message.clone())),
+            }
+        }
+    }
+
+    fn faux_web(reponse: std::result::Result<Vec<u8>, String>) -> Arc<FauxGeminiWeb> {
+        Arc::new(FauxGeminiWeb { reponse, vus: Default::default() })
+    }
+
+    fn png() -> Vec<u8> {
+        BASE64_STANDARD.decode(PNG_B64).unwrap()
+    }
+
+    /// Antigravity refuse toutes les images (constat réel du 09/12/2026 : 429 / 500).
+    async fn faux_google_epuise() -> (crate::faux_http::FauxServeur, Arc<axecode_google::GoogleProvider>) {
+        use crate::faux_http::{lancer, Reponse};
+        let serveur = lancer(move |req, _| {
+            if req.path.ends_with(":fetchAvailableModels") {
+                Reponse::json(json!({"imageGenerationModelIds": ["gemini-nano-banana-3"], "models": {}}))
+            } else if req.path.ends_with(":writeTrajectoryAcls") {
+                Reponse::json(json!({}))
+            } else {
+                Reponse::status(429, r#"{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}"#)
+            }
+        })
+        .await;
+        let credential = axecode_google::auth::Credential::from_oauth_parts("jeton-google", "", i64::MAX / 2, None);
+        let config = axecode_google::GoogleConfig { credential, base_url: format!("{}/v1internal", serveur.base) };
+        let user = axecode_google::GoogleUserData { project_id: "aicode-consumers".into(), user_tier: None, user_tier_name: None };
+        (serveur, Arc::new(axecode_google::GoogleProvider::with_user_data(config, user).unwrap()))
+    }
+
+    #[tokio::test]
+    async fn antigravity_refused_then_gemini_app_draws_the_image() {
+        let (_serveur, google) = faux_google_epuise().await;
+        let web = faux_web(Ok(png()));
+        let ws = espace();
+        fs::write(ws.join("ref.png"), png()).unwrap();
+        let tool = CreateImageTool::with_settings(&ws, ImageProvider::NanoBanana3, false, None, None)
+            .with_google_provider(Some(google))
+            .with_gemini_web(Some(web.clone()));
+        let out = tool.run(json!({"prompt": "Rends le logo bleu", "aspect_ratio": "16:9", "reference_images": ["ref.png"]})).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("source: Google subscription (Gemini app)"), "{}", out.content);
+        assert!(out.content.contains("Antigravity indisponible"), "{}", out.content);
+        assert_eq!(out.images.len(), 1);
+        let vus = web.vus.lock().unwrap();
+        assert_eq!(vus[0].aspect_ratio.as_deref(), Some("16:9"));
+        assert_eq!(vus[0].references[0].file_name, "ref.png");
+        assert_eq!(vus[0].references[0].media_type, "image/png");
+        drop(vus);
+        nettoyer(&out, &ws);
+    }
+
+    #[tokio::test]
+    async fn gemini_app_alone_and_clear_messages_without_route() {
+        let ws = espace();
+        let seul = CreateImageTool::with_settings(&ws, ImageProvider::NanoBanana3, false, None, None)
+            .with_google_provider(None)
+            .with_gemini_web(Some(faux_web(Ok(png()))));
+        let out = seul.run(json!({"prompt": "un chat roux"})).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("model: Nano Banana (app Gemini, 3.1 Pro)"), "{}", out.content);
+        nettoyer(&out, &ws);
+
+        let ws = espace();
+        let refus = CreateImageTool::with_settings(&ws, ImageProvider::NanoBanana3, false, None, None)
+            .with_google_provider(None)
+            .with_gemini_web(Some(faux_web(Err("Gemini web : pas d'image dans la réponse.".into()))));
+        let err = refus.run(json!({"prompt": "un chat roux"})).await;
+        assert!(err.is_error && err.content.contains("Nano Banana (app Gemini)"), "{}", err.content);
+
+        let rien = CreateImageTool::with_settings(&ws, ImageProvider::NanoBanana3, false, None, None)
+            .with_google_provider(None)
+            .with_gemini_web(None);
+        let err = rien.run(json!({"prompt": "x"})).await;
+        assert!(err.is_error && err.content.contains("Connectez Gemini (app web) dans Réglages"), "{}", err.content);
+
+        let (_serveur, google) = faux_google_epuise().await;
+        let sans_web = CreateImageTool::with_settings(&ws, ImageProvider::NanoBanana3, false, None, None)
+            .with_google_provider(Some(google))
+            .with_gemini_web(None);
+        let err = sans_web.run(json!({"prompt": "x"})).await;
+        assert!(err.is_error && err.content.contains("Connectez Gemini (app web) dans Réglages"), "{}", err.content);
+        let _ = fs::remove_dir_all(&ws);
     }
 
     #[tokio::test]

@@ -10,4 +10,7 @@ pub mod host;
 pub mod prompt;
 pub mod protocol;
 
-pub use client::{login, logout, status, GeminiWebModelInfo, GeminiWebProvider, GeminiWebStatus, DEFAULT_MODEL, PROVIDER_ID};
+pub use client::{
+    is_connected, login, logout, status, GeminiWebModelInfo, GeminiWebProvider, GeminiWebStatus, WebImage, WebImageInput,
+    WebImageRequest, WebImageResult, DEFAULT_MODEL, PROVIDER_ID,
+};

@@ -188,7 +188,12 @@ fn video_choice(settings: &crate::store::ToolSettings, provider: Option<&str>) -
 }
 
 fn media_providers_view(settings: &crate::store::ToolSettings) -> Vec<Value> {
-    media_providers_view_with(settings, crate::image::google_subscription_linked(), openai_linked(settings))
+    media_providers_view_with(
+        settings,
+        crate::image::google_subscription_linked(),
+        crate::image::gemini_web_connected(),
+        openai_linked(settings),
+    )
 }
 
 fn openai_linked(settings: &crate::store::ToolSettings) -> bool {
@@ -200,24 +205,45 @@ fn openai_linked(settings: &crate::store::ToolSettings) -> bool {
 
 /// L'abonnement Google lié apparaît en tête (Nano Banana 3) :
 /// par défaut quand il est choisi, ou quand GPT Image 2 n'a aucun compte OpenAI.
-fn media_providers_view_with(settings: &crate::store::ToolSettings, google: bool, openai: bool) -> Vec<Value> {
+/// Deux routes, essayées dans l'ordre : Antigravity (compte Google lié), puis
+/// l'app Gemini (Réglages > Fournisseurs > Gemini (app web)).
+fn media_providers_view_with(settings: &crate::store::ToolSettings, antigravity: bool, web: bool, openai: bool) -> Vec<Value> {
     use crate::store::ImageProvider;
     let image_default = (settings.image_provider == ImageProvider::Custom)
         .then(|| settings.default_media_provider(crate::media::MediaKind::Image).map(|p| p.name.clone()))
         .flatten();
     let video_default = settings.default_media_provider(crate::media::MediaKind::Video).map(|p| p.name.clone());
     let mut views = Vec::new();
-    if google {
+    if antigravity || web {
         let default = settings.image_provider == ImageProvider::NanoBanana3
             || (settings.image_provider == ImageProvider::GptImage2 && !openai);
+        let mut routes = Vec::new();
+        if antigravity {
+            routes.push("antigravity (compte Google lié)");
+        }
+        if web {
+            routes.push("app Gemini (Gemini (app web) connecté)");
+        }
         views.push(json!({
             "name": "gemini-abonnement",
             "kind": "image",
             "model": axecode_google::NANO_BANANA_3,
-            "host": "abonnement Google (compte lié)",
+            "host": format!("abonnement Google : {}", routes.join(" puis ")),
+            "routes": routes,
             "key": "abonnement Google",
             "edit": true,
             "default": default,
+        }));
+    } else {
+        views.push(json!({
+            "name": "gemini-abonnement",
+            "kind": "image",
+            "model": axecode_google::NANO_BANANA_3,
+            "host": "non connecté : connectez Gemini (app web) dans Réglages > Fournisseurs",
+            "routes": [],
+            "key": "absente",
+            "edit": true,
+            "default": false,
         }));
     }
     views.extend(settings.media_providers.iter().map(|p| {
@@ -266,14 +292,24 @@ mod media_choice_tests {
         assert_eq!(video_choice(&s, Some("kling")).unwrap().name, "Kling");
         let err = video_choice(&ToolSettings::default(), None).unwrap_err();
         assert!(err.contains("API personnalisées"), "{err}");
-        let vue = media_providers_view_with(&s, false, false);
+        let vue = media_providers_view_with(&s, false, false, false);
+        // Sans route Google : la ligne dit quoi connecter.
+        assert_eq!(vue[0]["name"], "gemini-abonnement");
+        assert!(vue[0]["host"].as_str().unwrap().contains("connectez Gemini (app web)"));
+        assert_eq!(vue[0]["default"], false);
+        let vue = vue[1..].to_vec();
         assert_eq!(vue[1]["default"], true);
         // Compte Google lié : en tête, par défaut sans compte OpenAI.
-        let avec_google = media_providers_view_with(&s, true, false);
+        let avec_google = media_providers_view_with(&s, true, false, false);
         assert_eq!(avec_google[0]["name"], "gemini-abonnement");
         assert_eq!(avec_google[0]["model"], "gemini-nano-banana-3");
         assert_eq!(avec_google[0]["default"], true);
-        assert_eq!(media_providers_view_with(&s, true, true)[0]["default"], false);
+        assert_eq!(media_providers_view_with(&s, true, false, true)[0]["default"], false);
+        // Les deux routes, dans l'ordre essayé.
+        let deux = media_providers_view_with(&s, true, true, false);
+        assert_eq!(deux[0]["routes"].as_array().unwrap().len(), 2);
+        assert!(deux[0]["host"].as_str().unwrap().contains("antigravity (compte Google lié) puis app Gemini"), "{}", deux[0]["host"]);
+        assert_eq!(media_providers_view_with(&s, false, true, false)[0]["key"], "abonnement Google");
         assert_eq!(vue[0]["key"], "configurée");
         assert_eq!(vue[1]["key"], "absente");
         assert!(!serde_json::to_string(&vue).unwrap().contains("k1"), "clé exposée");

@@ -223,6 +223,7 @@ dependencies = [
  "axecode-agents",
  "axecode-core",
  "axecode-daemon",
+ "axecode-gemini-web",
  "axecode-google",
  "axecode-harness",
  "axecode-openai",
@@ -305,6 +306,7 @@ version = "0.1.94"
 dependencies = [
  "async-trait",
  "axecode-core",
+ "base64 0.22.1",
  "directories",
  "futures",
  "rand 0.9.4",
@@ -326,6 +328,7 @@ dependencies = [
  "axecode-core",
  "base64 0.22.1",
  "bytes",
+ "chrono",
  "directories",
  "eventsource-stream",
  "futures",

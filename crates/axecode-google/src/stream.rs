@@ -178,9 +178,11 @@ impl EventParser {
                 .map(|name| name.trim().to_string())
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| "generic_tool".into());
-            let raw_id = call.id.unwrap_or_else(|| {
+            // Gemini gives no id: one unique in the whole conversation (Claude
+            // refuses two tool_use with the same id once the conversation switches back to it).
+            let raw_id = call.id.filter(|id| !id.trim().is_empty()).unwrap_or_else(|| {
                 self.call_counter += 1;
-                format!("call_google_{}", self.call_counter)
+                format!("call_google_{}_{:08x}", self.call_counter, rand::random::<u32>())
             });
             let id = prefixed_tool_id(&name, &raw_id);
             let index = self.next_index();
