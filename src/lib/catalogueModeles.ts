@@ -4,6 +4,9 @@
 // Sans doublon : un modèle déjà connu garde ses réglages ; une version datée d'un modèle connu
 // (claude-opus-5-5-20261001, gpt-6-sol-2026-10-01) n'est pas ajoutée. Partie pure testée par
 // tests/catalogueModeles.test.cjs.
+// Les anciens modèles (`masque`) sont de nouveau proposés : le menu les range
+// dans une section repliable « Anciens modèles » en bas de chaque fournisseur ; plusieurs versions
+// datées d'un même modèle n'en font qu'une (la plus récente).
 import type { ModelEntry } from "./models";
 import type { ThinkingLevel } from "../types";
 
@@ -95,19 +98,45 @@ export function completerCatalogue(base: readonly ModelEntry[], catalogue: Catal
     }
     if (sortie.some((e) => e.provider === m.provider)) continue;
     const modele = base.find((e) => e.provider === m.provider);
-    sortie.push(...(calcules[m.provider] ?? []).map((c) => entreeCatalogue(m.provider, c, modele)));
+    sortie.push(...regrouperDatees(calcules[m.provider] ?? []).map((c) => entreeCatalogue(m.provider, c, modele)));
   }
   // Fournisseur annoncé par le moteur mais absent du repli (nouveau fournisseur intégré).
   for (const p of remplaces) {
-    if (!base.some((m) => m.provider === p)) sortie.push(...(calcules[p] ?? []).map((c) => entreeCatalogue(p, c, undefined)));
+    if (!base.some((m) => m.provider === p)) sortie.push(...regrouperDatees(calcules[p] ?? []).map((c) => entreeCatalogue(p, c, undefined)));
   }
   if (!remplaces.size) sortie = [...base];
   return completerAncien(sortie, catalogue, remplaces);
 }
 
-/** Modèles proposés dans la liste : sans les anciens (sauf celui de la conversation). */
-export function modelesProposes(entrees: readonly ModelEntry[], choisi?: string | null): ModelEntry[] {
-  return entrees.filter((m) => !m.masque || m.value === choisi);
+/** Versions datées d'un même modèle (claude-opus-4-5-20251101,
+ *  gpt-5-2025-08-07) : une seule entrée, le modèle sans date s'il est annoncé, sinon la version la
+ *  plus récente ; elle garde la place de la première annoncée. */
+export function regrouperDatees<T extends { id: string }>(liste: readonly T[]): T[] {
+  const ids = new Set(liste.map((m) => m.id));
+  const garde = new Map<string, T>();
+  for (const m of liste) {
+    const d = DATE_FIN.exec(m.id);
+    if (!d || ids.has(d[1])) continue;
+    const actuel = garde.get(d[1]);
+    if (!actuel || actuel.id < m.id) garde.set(d[1], m);
+  }
+  const vus = new Set<string>();
+  const sortie: T[] = [];
+  for (const m of liste) {
+    const d = DATE_FIN.exec(m.id);
+    const cle = d ? d[1] : m.id;
+    if ((d && ids.has(cle)) || vus.has(cle)) continue;
+    vus.add(cle);
+    sortie.push(d ? (garde.get(cle) ?? m) : m);
+  }
+  return sortie;
+}
+
+/** Modèles proposés dans la liste : tous ; les anciens gardent `masque` et le
+ *  menu les range dans sa section « Anciens modèles » (fermée par défaut). `_choisi` : gardé pour
+ *  les appels existants. */
+export function modelesProposes(entrees: readonly ModelEntry[], _choisi?: string | null): ModelEntry[] {
+  return [...entrees];
 }
 
 function famille(id: string): string {

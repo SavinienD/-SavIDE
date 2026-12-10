@@ -86,9 +86,48 @@ test("liste du compte : remplace le repli, défaut en tête, anciens masqués ho
   assert.deepEqual(out[3].thinking, ["off", "low", "max"], "niveaux inconnus écartés");
   assert.equal(out[3].defaultThinking, "max");
   assert.equal(out[4].masque, true);
-  // Le choix ne montre pas les anciens… sauf celui de la conversation ouverte.
-  assert.ok(!C.modelesProposes(out).some((m) => m.value === "openai:gpt-5.5"));
+  // Les anciens restent proposés (section « Anciens modèles » du menu), marqués.
+  assert.ok(C.modelesProposes(out).some((m) => m.value === "openai:gpt-5.5" && m.masque));
   assert.ok(C.modelesProposes(out, "openai:gpt-5.5").some((m) => m.value === "openai:gpt-5.5"));
+});
+
+// Anciens modèles Claude de nouveau dans le choix.
+const claudeCompte = {
+  modeles: {
+    anthropic: [
+      cat("claude-fable-5-2", { defaut: true }), cat("claude-haiku-5-5"), cat("claude-sonnet-5-5"), cat("claude-opus-5-5"),
+      cat("claude-fable-5-1", { masque: true }), cat("claude-opus-5", { masque: true }), cat("claude-opus-4-8", { masque: true }),
+      cat("claude-opus-4-5-20251101", { label: "Opus 4.5", masque: true }),
+      cat("claude-haiku-4-5-20250101", { masque: true }), cat("claude-haiku-4-5-20251001", { label: "Haiku 4.5", masque: true }),
+      cat("claude-sonnet-4-6-20260217", { masque: true }), cat("claude-sonnet-4-6", { masque: true }),
+    ],
+  },
+};
+
+test("anciens Claude : tous proposés, marqués, après les actuels", () => {
+  const out = C.completerCatalogue(base, claudeCompte).filter((m) => m.provider === "anthropic");
+  const proposes = C.modelesProposes(out);
+  assert.deepEqual(proposes.filter((m) => !m.masque).map((m) => m.value.slice(10)),
+    ["claude-fable-5-2", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]);
+  assert.deepEqual(proposes.filter((m) => m.masque).map((m) => m.value.slice(10)),
+    ["claude-fable-5-1", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-5-20251101", "claude-haiku-4-5-20251001", "claude-sonnet-4-6"]);
+});
+
+test("versions datées regroupées sous leur nom : la plus récente, ou le nom sans date s'il est annoncé", () => {
+  const out = C.completerCatalogue(base, claudeCompte).map((m) => m.value);
+  assert.ok(out.includes("anthropic:claude-haiku-4-5-20251001"));
+  assert.ok(!out.includes("anthropic:claude-haiku-4-5-20250101"), "version datée plus ancienne écartée");
+  assert.ok(out.includes("anthropic:claude-sonnet-4-6") && !out.includes("anthropic:claude-sonnet-4-6-20260217"));
+  assert.equal(out.filter((v) => v.includes("haiku-4-5")).length, 1);
+  assert.deepEqual(C.regrouperDatees([{ id: "gpt-5-2025-08-07" }, { id: "gpt-5-2025-10-01" }, { id: "gpt-6" }]).map((m) => m.id),
+    ["gpt-5-2025-10-01", "gpt-6"]);
+});
+
+test("conversation sur un ancien modèle : gardée telle quelle (pas de remplacement)", () => {
+  const out = C.completerCatalogue(base, claudeCompte);
+  for (const v of ["anthropic:claude-opus-4-8", "anthropic:claude-opus-4-5-20251101", "anthropic:claude-fable-5-1"]) {
+    assert.equal(C.modeleDeRemplacement(v, out).value, v);
+  }
 });
 
 test("compte gratuit : un modèle absent de la liste du compte n'est pas proposé", () => {

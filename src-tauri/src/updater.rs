@@ -568,6 +568,11 @@ mod tests {
         assert!(refus_installation("0.1.61", "0.1.63", Some(("0.1.62", 900)), 1000, false).is_none());
         assert!(refus_installation("0.1.61", "0.1.62", None, 1000, false).is_none());
         assert!(refus_installation("0.1.61", "pas-une-version", None, 1000, false).is_some());
+        // Numéro à trois chiffres : 0.1.100 est plus récent que 0.1.99 (semver, pas l'ordre du texte).
+        assert!(refus_installation("0.1.99", "0.1.100", None, 1000, false).is_none());
+        assert!(refus_installation("0.1.95", "0.1.96", None, 1000, false).is_none());
+        assert!(refus_installation("0.1.100", "0.1.99", None, 1000, false).is_some());
+        assert!(marqueur_perime("0.1.100", "0.1.99") && !marqueur_perime("0.1.99", "0.1.100"));
     }
 
     #[test]

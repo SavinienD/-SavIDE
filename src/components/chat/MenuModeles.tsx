@@ -1,12 +1,18 @@
 // liste « Modèle » du compositeur : bornée à la hauteur de la fenêtre et qui
 // défile, ouverte vers le haut ou vers le bas selon la place, recherche au-delà de 12 modèles,
 // un groupe par fournisseur et par compte (e-mail en sous-titre).
+// Anciens modèles dans une section repliable « Anciens modèles » en bas de
+// chaque groupe : fermée par défaut, état mémorisé, ouverte si le modèle de la conversation y est.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Icon } from "@iconify/react";
 import type { ModelEntry } from "../../lib/models";
 import {
+  anciensOuverts,
+  ecrireAnciensOuverts,
   filtrerModeles,
   groupesModeles,
+  lireAnciensOuverts,
+  ordreAffiche,
   placementMenu,
   SEUIL_RECHERCHE,
   type PlacementMenu,
@@ -33,6 +39,23 @@ export function MenuModeles({ modeles, choisi, ancre, titreFournisseur, iconeFou
     [modeles, texte, rechercheVisible, titreFournisseur],
   );
   const groupes = useMemo(() => groupesModeles(visibles, titreFournisseur), [visibles, titreFournisseur]);
+  const [ouverts, setOuverts] = useState<Set<string>>(() => {
+    const s = lireAnciensOuverts(typeof window === "undefined" ? null : window.localStorage);
+    const courant = modeles.find((m) => m.value === choisi && m.masque);
+    if (courant) s.add(courant.provider);
+    return s;
+  });
+  const recherche = rechercheVisible && texte.trim() !== "";
+  const ordre = useMemo(() => ordreAffiche(groupes, ouverts, recherche), [groupes, ouverts, recherche]);
+  const basculerAnciens = (cle: string) => {
+    setOuverts((avant) => {
+      const s = new Set(avant);
+      if (s.has(cle)) s.delete(cle);
+      else s.add(cle);
+      ecrireAnciensOuverts(window.localStorage, s);
+      return s;
+    });
+  };
   // « Actualiser » : relit la liste des modèles des comptes connectés.
   const [actualisation, setActualisation] = useState(false);
   const actualiser = () => {
@@ -84,17 +107,40 @@ export function MenuModeles({ modeles, choisi, ancre, titreFournisseur, iconeFou
   const touche = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      const n = visibles.length;
+      const n = ordre.length;
       if (!n) return;
       setActif((i) => (event.key === "ArrowDown" ? (i + 1) % n : (i - 1 + n) % n));
     } else if (event.key === "Enter") {
       event.preventDefault();
-      const cible = visibles[actif] ?? visibles[0];
+      const cible = ordre[actif] ?? ordre[0];
       if (cible) onChoisir(cible.value);
     }
   };
 
   let rang = -1;
+  const ligne = (m: ModelEntry) => {
+    rang += 1;
+    const selected = m.value === choisi;
+    const icone = iconeFournisseur(m);
+    return (
+      <button
+        key={m.value}
+        type="button"
+        className="composer__popover-row"
+        data-selected={selected ? "true" : "false"}
+        data-valeur={m.value}
+        data-ancien={m.masque ? "true" : undefined}
+        data-actif={recherche && rang === actif ? "true" : undefined}
+        onClick={() => onChoisir(m.value)}
+      >
+        <span className="composer__popover-label">
+          {icone && <Icon icon={icone} width={13} height={13} />}
+          <span>{m.label}</span>
+        </span>
+        {selected && <Icon icon="solar:check-read-linear" width={13} height={13} className="composer__popover-check" />}
+      </button>
+    );
+  };
   return (
     <div
       className="composer__popover composer__popover--modeles"
@@ -124,30 +170,30 @@ export function MenuModeles({ modeles, choisi, ancre, titreFournisseur, iconeFou
               <span>{g.titre}</span>
               {g.sousTitre && <span className="axe-model-group__compte" title={g.sousTitre}>{g.sousTitre}</span>}
             </div>
-            {g.modeles.map((m) => {
-              rang += 1;
-              const selected = m.value === choisi;
-              const icone = iconeFournisseur(m);
-              return (
-                <button
-                  key={m.value}
-                  type="button"
-                  className="composer__popover-row"
-                  data-selected={selected ? "true" : "false"}
-                  data-valeur={m.value}
-                  data-actif={rechercheVisible && texte && rang === actif ? "true" : undefined}
-                  onClick={() => onChoisir(m.value)}
-                >
-                  <span className="composer__popover-label">
-                    {icone && <Icon icon={icone} width={13} height={13} />}
-                    <span>{m.label}</span>
-                  </span>
-                  {selected && (
-                    <Icon icon="solar:check-read-linear" width={13} height={13} className="composer__popover-check" />
-                  )}
-                </button>
-              );
-            })}
+            {g.modeles.map(ligne)}
+            {g.anciens.length > 0 && (
+              <button
+                type="button"
+                className="composer__popover-row composer__popover-anciens"
+                data-action="anciens-modeles"
+                data-groupe={g.cle}
+                aria-expanded={anciensOuverts(g, ouverts, recherche)}
+                disabled={recherche}
+                title={anciensOuverts(g, ouverts, recherche) ? "Masquer les anciens modèles" : "Afficher les anciens modèles"}
+                onClick={() => basculerAnciens(g.cle)}
+              >
+                <span className="composer__popover-label">
+                  <Icon
+                    icon={anciensOuverts(g, ouverts, recherche) ? "solar:alt-arrow-down-linear" : "solar:alt-arrow-right-linear"}
+                    width={11}
+                    height={11}
+                  />
+                  <span>Anciens modèles</span>
+                </span>
+                <span className="composer__popover-anciens-nombre">{g.anciens.length}</span>
+              </button>
+            )}
+            {anciensOuverts(g, ouverts, recherche) && g.anciens.map(ligne)}
           </Fragment>
         ))}
         {visibles.length === 0 && <div className="composer__popover-vide">Aucun modèle</div>}

@@ -9342,6 +9342,24 @@ textarea {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Section repliable « Anciens modèles » en bas d'un groupe du choix du modèle */
+.composer__popover-anciens {
+  color: var(--text-3);
+}
+.composer__popover-anciens:disabled {
+  cursor: default;
+}
+.composer__popover-anciens:disabled:hover {
+  background: transparent;
+  color: var(--text-3);
+}
+.composer__popover-anciens-nombre {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.composer__popover-row[data-ancien="true"] {
+  padding-left: 18px;
+}
 
 /* Composer box itself lights up when dragging over */
 .composer__box[data-drop="true"] {

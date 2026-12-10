@@ -5,9 +5,10 @@
 //   utiliser (un modèle marqué « non inclus dans l'offre » est écarté) ;
 // - les détails (nom lisible, date de sortie, famille, fenêtre, niveaux de réflexion, obsolète)
 //   viennent du catalogue public models.dev, gardé en cache (repli sur le dernier lu) ;
-// - les anciens modèles sont cachés par règle, pas par nom : obsolète d'après models.dev, pas le
+// - les anciens modèles sont repérés par règle, pas par nom : obsolète d'après models.dev, pas le
 //   plus récent de sa famille, ou sorti plus de six mois avant le plus récent du fournisseur.
-//   Ils restent dans la liste, marqués `masque`, pour qu'une conversation qui les porte s'ouvre ;
+//   Ils restent dans la liste, marqués `masque` : le menu les propose dans sa
+//   section repliable « Anciens modèles » (versions datées regroupées, la plus récente gardée) ;
 // - le modèle par défaut est calculé : le plus récent, puis le mieux classé par le fournisseur.
 // Relu au démarrage, une fois par jour, à la connexion d'un fournisseur et par « Actualiser ».
 // Hors ligne : dernière liste gardée ; jamais lue : petite liste de repli de l'interface (MODELS).
@@ -381,6 +382,11 @@ pub(crate) fn construire(fournisseur: &str, liste: &[ModeleListe], metas: &[Meta
         if sans_date(id).is_some_and(|base| ids.contains(&base)) || candidats.iter().any(|c| c.liste.id == id) {
             continue;
         }
+        // Plusieurs versions datées du même modèle (sans nom court annoncé) :
+        // seule la plus récente reste.
+        if sans_date(id).is_some_and(|base| ids.iter().any(|autre| sans_date(autre) == Some(base) && *autre > id)) {
+            continue;
+        }
         let meta = trouver_meta(metas, id);
         candidats.push(Candidat {
             liste: m,
@@ -632,6 +638,22 @@ mod tests {
 
     fn ids(liste: &[ModeleCatalogue], masque: bool) -> Vec<&str> {
         liste.iter().filter(|m| m.masque == masque).map(|m| m.id.as_str()).collect()
+    }
+
+    #[test]
+    fn versions_datees_regroupees_la_plus_recente_gardee() {
+        // Anciens modèles Claude : un seul « Haiku 4.5 », la version la plus récente.
+        let liste: Vec<ModeleListe> = ["claude-opus-5-5", "claude-haiku-4-5-20250101", "claude-haiku-4-5-20251001",
+            "claude-opus-4-5-20251101", "claude-sonnet-4-6-20260217", "claude-sonnet-4-6"]
+            .into_iter().map(m).collect();
+        let l = construire("anthropic", &liste, &[]);
+        let tous: Vec<&str> = l.iter().map(|x| x.id.as_str()).collect();
+        assert!(tous.contains(&"claude-haiku-4-5-20251001"));
+        assert!(!tous.contains(&"claude-haiku-4-5-20250101"));
+        assert!(tous.contains(&"claude-opus-4-5-20251101"));
+        assert!(tous.contains(&"claude-sonnet-4-6") && !tous.contains(&"claude-sonnet-4-6-20260217"));
+        assert_eq!(l.len(), 4);
+        assert_eq!(l.iter().find(|x| x.id == "claude-haiku-4-5-20251001").map(|x| x.label.as_str()), Some("Haiku 4.5"));
     }
 
     #[test]

@@ -44,6 +44,37 @@ test("groupes : un par fournisseur et par compte, e-mail en sous-titre", () => {
   ]);
 });
 
+// Section « Anciens modèles » repliable en bas de chaque groupe.
+test("anciens modèles : rangés à part dans leur groupe, section fermée par défaut et mémorisée", () => {
+  const liste = [
+    { value: "anthropic:claude-fable-5-2", provider: "anthropic", label: "Fable 5.2" },
+    { value: "anthropic:claude-opus-5-5", provider: "anthropic", label: "Opus 5.5" },
+    { value: "anthropic:claude-opus-4-8", provider: "anthropic", label: "Opus 4.8", masque: true },
+    { value: "anthropic:claude-haiku-4-5-20251001", provider: "anthropic", label: "Haiku 4.5", masque: true },
+    { value: "openai:gpt-6.2-sol", provider: "openai", label: "GPT-6.2 Sol" },
+    { value: "openai:gpt-5.5", provider: "openai", label: "GPT-5.5", masque: true },
+  ];
+  const g = M.groupesModeles(liste, (p) => p);
+  assert.deepEqual(g.map((x) => [x.cle, x.modeles.length, x.anciens.map((m) => m.label)]), [
+    ["anthropic", 2, ["Opus 4.8", "Haiku 4.5"]],
+    ["openai", 1, ["GPT-5.5"]],
+  ]);
+  const ferme = M.ordreAffiche(g, new Set(), false).map((m) => m.label);
+  assert.deepEqual(ferme, ["Fable 5.2", "Opus 5.5", "GPT-6.2 Sol"], "fermée par défaut");
+  assert.deepEqual(M.ordreAffiche(g, new Set(["anthropic"]), false).map((m) => m.label),
+    ["Fable 5.2", "Opus 5.5", "Opus 4.8", "Haiku 4.5", "GPT-6.2 Sol"]);
+  assert.equal(M.ordreAffiche(g, new Set(), true).length, 6, "recherche : tout visible");
+  // État mémorisé (localStorage) ; valeur illisible = tout fermé.
+  const memoire = new Map();
+  const stockage = { getItem: (k) => memoire.get(k) ?? null, setItem: (k, v) => memoire.set(k, v) };
+  assert.equal(M.lireAnciensOuverts(stockage).size, 0);
+  M.ecrireAnciensOuverts(stockage, new Set(["openai", "anthropic"]));
+  assert.deepEqual([...M.lireAnciensOuverts(stockage)], ["anthropic", "openai"]);
+  memoire.set(M.CLE_ANCIENS_OUVERTS, "{pas du json");
+  assert.equal(M.lireAnciensOuverts(stockage).size, 0);
+  assert.equal(M.lireAnciensOuverts(null).size, 0);
+});
+
 test("placement : en haut s'il y a la place, sinon du côté le plus grand, hauteur bornée", () => {
   const fenetre = { haut: 0, bas: 768 };
   assert.deepEqual(M.placementMenu({ top: 700, bottom: 730 }, fenetre), { direction: "haut", hauteurMax: 684 });
