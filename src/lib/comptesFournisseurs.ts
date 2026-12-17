@@ -8,6 +8,8 @@ export type CompteFournisseur = { email: string | null; offre: string | null };
 
 type StatutAvecCompte = {
   connected?: boolean;
+  /** Compte refusé : son e-mail reste montré (« Déconnecté – Reconnecter »). */
+  needsReconnect?: boolean;
   email?: string | null;
   planType?: string | null;
   userTier?: string | null;
@@ -22,9 +24,9 @@ export function libelleOffre(brut: string | null | undefined): string | null {
   return mots.charAt(0).toUpperCase() + mots.slice(1);
 }
 
-/** E-mail et offre du compte connecté (null si non connecté ou inconnu). */
+/** E-mail et offre du compte connecté ou à reconnecter (null si non connecté ou inconnu). */
 export function compteConnecte(statut: StatutAvecCompte): CompteFournisseur {
-  if (!statut?.connected) return { email: null, offre: null };
+  if (!statut?.connected && !statut?.needsReconnect) return { email: null, offre: null };
   const email = (statut.email ?? "").trim();
   const offre = libelleOffre(statut.planType ?? statut.userTier ?? null);
   return { email: email.includes("@") ? email : null, offre: offre && offre !== email ? offre : null };

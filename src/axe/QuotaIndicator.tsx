@@ -12,6 +12,7 @@ import {
   alertesQuota,
   alertesVues,
   bornerSeuil,
+  cleComptesDeconnectes,
   comptesAvecQuota,
   delaiAvant,
   ecrireReglagesQuota,
@@ -82,6 +83,7 @@ export function QuotaIndicator() {
   const pillRef = useRef<HTMLButtonElement | null>(null);
   const seuilRef = useRef(reglages.seuil);
   seuilRef.current = reglages.seuil;
+  const deconnectesRef = useRef<string | null>(null);
 
   const load = useCallback(async (force = false) => {
     setLoading(true);
@@ -90,6 +92,11 @@ export function QuotaIndicator() {
       setReport(lu);
       setMaintenant(Date.now());
       signalerSeuils(lu, seuilRef.current);
+      // Un compte vient d'être refusé (ou reconnecté) : les autres vues suivent.
+      const cle = cleComptesDeconnectes(lu);
+      const avant = deconnectesRef.current;
+      deconnectesRef.current = cle;
+      if (avant !== null && avant !== cle) window.dispatchEvent(new CustomEvent(PROVIDERS_CHANGED_EVENT));
     } catch {
       setReport(null);
     } finally {
@@ -158,7 +165,8 @@ export function QuotaIndicator() {
   const comptes = comptesAvecQuota(report);
   if (comptes.length === 0) return null;
   const compact = partiesCompactes(report, reglages, maintenant);
-  const enErreur = comptes.some((p) => p.error);
+  const enErreur = comptes.some((p) => p.error && !p.deconnecte);
+  const aReconnecter = comptes.some((p) => p.deconnecte);
   const mode = reglages.mode;
   const choix: [ModeQuota, string][] = [
     ["utilise", "% utilisé"],
@@ -171,7 +179,7 @@ export function QuotaIndicator() {
         type="button"
         ref={pillRef}
         className="axe-quota__pill"
-        data-tone={compact?.ton ?? (enErreur ? "error" : "ok")}
+        data-tone={compact?.ton ?? (enErreur ? "error" : aReconnecter ? "warn" : "ok")}
         onClick={basculer}
         aria-expanded={open}
         aria-haspopup="dialog"
@@ -231,7 +239,12 @@ export function QuotaIndicator() {
             </label>
           </div>
           {comptes.map((p) => (
-            <section key={p.provider} className="axe-quota__provider" aria-label={nomCompte(p)}>
+            <section
+              key={p.provider}
+              className="axe-quota__provider"
+              aria-label={nomCompte(p)}
+              data-deconnecte={p.deconnecte ? "true" : undefined}
+            >
               <div className="axe-quota__head">
                 <span className="axe-quota__nom">{nomCompte(p)}</span>
                 {p.account && (

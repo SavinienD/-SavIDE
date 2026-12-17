@@ -49,6 +49,9 @@ pub struct OpenAiAuthStatus {
     pub plan_type: Option<String>,
     pub expires_at_ms: Option<i64>,
     pub last_refresh_ms: Option<i64>,
+    /// Login refused by OpenAI (renewal revoked or expired): shown
+    /// « Déconnecté – Reconnecter », its models withdrawn, until a new login.
+    pub needs_reconnect: bool,
 }
 
 impl OpenAiAuthStatus {
@@ -60,9 +63,12 @@ impl OpenAiAuthStatus {
             plan_type: None,
             expires_at_ms: None,
             last_refresh_ms: None,
+            needs_reconnect: false,
         }
     }
 }
+
+const OPENAI_RECONNECT_MESSAGE: &str = "OpenAI login expired. Please reconnect OpenAI in Settings > Providers.";
 
 #[derive(Debug, Clone)]
 pub struct PkceCodes {
@@ -78,6 +84,18 @@ struct StoredAuth {
     tokens: StoredTokens,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_refresh_ms: Option<i64>,
+    /// Set when OpenAI refused the renewal; removed by a new login or a
+    /// successful renewal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    disconnected: Option<Disconnected>,
+}
+
+/// A login OpenAI no longer accepts (never a token in `reason`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Disconnected {
+    at_ms: i64,
+    reason: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -135,6 +153,10 @@ impl Credential {
         if payload.provider != "openai" || payload.auth_mode != "oauth" {
             return Ok(None);
         }
+        // Refused login: no provider (its models are withdrawn).
+        if payload.disconnected.is_some() {
+            return Ok(None);
+        }
 
         if payload.tokens.access_token.is_empty() {
             return Err(AppError::Auth(
@@ -179,9 +201,7 @@ impl Credential {
                         });
                     }
                     if guard.refresh.is_empty() {
-                        return Err(AppError::Auth(
-                            "openai oauth token expired and cannot be refreshed".into(),
-                        ));
+                        return Err(refused(guard.source_path.as_deref(), "no refresh token"));
                     }
                 }
 
@@ -189,7 +209,46 @@ impl Credential {
                     let guard = state.lock().await;
                     guard.refresh.clone()
                 };
-                let fresh = refresh_token(http, &refresh).await?;
+                let (fresh, refresh) = match refresh_token(http, &refresh).await {
+                    Ok(fresh) => (fresh, refresh),
+                    Err(RefreshFailure::Other(err)) => return Err(err),
+                    Err(RefreshFailure::Refused(reason)) => {
+                        // The same login file may have been renewed by another
+                        // holder (background service, other window): its tokens are tried first.
+                        let mut guard = state.lock().await;
+                        let stored = guard
+                            .source_path
+                            .as_deref()
+                            .and_then(stored_tokens)
+                            .filter(|t| !t.refresh_token.is_empty() && t.refresh_token != refresh);
+                        let Some(stored) = stored else {
+                            return Err(refused(guard.source_path.as_deref(), &reason));
+                        };
+                        guard.expires_at_ms = stored
+                            .expires_at_ms
+                            .or_else(|| token_expiry_ms(&stored.access_token))
+                            .unwrap_or(0);
+                        guard.access = stored.access_token;
+                        guard.refresh = stored.refresh_token.clone();
+                        if stored.account_id.is_some() {
+                            guard.account_id = stored.account_id;
+                        }
+                        if !is_expired(guard.expires_at_ms) {
+                            return Ok(BearerToken {
+                                token: guard.access.clone(),
+                                account_id: guard.account_id.clone(),
+                                is_oauth: true,
+                            });
+                        }
+                        let path = guard.source_path.clone();
+                        drop(guard);
+                        match refresh_token(http, &stored.refresh_token).await {
+                            Ok(fresh) => (fresh, stored.refresh_token),
+                            Err(RefreshFailure::Other(err)) => return Err(err),
+                            Err(RefreshFailure::Refused(reason)) => return Err(refused(path.as_deref(), &reason)),
+                        }
+                    }
+                };
                 let access = fresh.access_token;
                 let refresh = fresh.refresh_token.unwrap_or(refresh);
                 let expires_at_ms = token_expiry_ms(&access).unwrap_or_else(|| {
@@ -235,6 +294,52 @@ fn is_expired(expires_at_ms: i64) -> bool {
     now_ms() + REFRESH_SKEW_MS >= expires_at_ms
 }
 
+/// Renewal refused: the login file is marked (every view then says
+/// « Déconnecté – Reconnecter » and the account's models are withdrawn).
+fn refused(path: Option<&Path>, reason: &str) -> AppError {
+    tracing::warn!(reason, "openai login refused: marked disconnected");
+    if let Some(path) = path {
+        if let Err(err) = mark_disconnected(path, reason) {
+            tracing::warn!(error = %err, "unable to mark the openai login disconnected");
+        }
+    }
+    AppError::Auth(OPENAI_RECONNECT_MESSAGE.into())
+}
+
+/// Refusal of the login itself (revoked or expired renewal), as opposed to
+/// a network failure, a rate limit or a server error (the login is kept).
+pub fn refresh_refused(status: u16, body: &str) -> bool {
+    matches!(status, 401 | 403) || (status == 400 && (body.contains("invalid_grant") || body.contains("refresh_token_reused") || body.contains("refresh_token_expired")))
+}
+
+/// Marks the login stored at `path` as refused (absent file: nothing).
+pub fn mark_disconnected(path: &Path, reason: &str) -> Result<()> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(AppError::Auth(format!("unable to re-read auth file: {err}"))),
+    };
+    let mut root: StoredAuth = serde_json::from_slice(&bytes)
+        .map_err(|err| AppError::Auth(format!("unable to parse auth file: {err}")))?;
+    if root.disconnected.is_some() {
+        return Ok(());
+    }
+    root.disconnected = Some(Disconnected { at_ms: now_ms(), reason: reason.chars().take(200).collect() });
+    write_auth_file(path, &root)
+}
+
+/// Tokens currently stored at `path` (a usable login only).
+fn stored_tokens(path: &Path) -> Option<StoredTokens> {
+    let root: StoredAuth = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    (root.provider == "openai" && root.auth_mode == "oauth" && root.disconnected.is_none()).then_some(root.tokens)
+}
+
+enum RefreshFailure {
+    /// OpenAI refused the renewal (revoked or expired): reason, never a token.
+    Refused(String),
+    Other(AppError),
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -255,7 +360,10 @@ struct RefreshBody {
     account_id: Option<String>,
 }
 
-async fn refresh_token(http: &reqwest::Client, refresh_token: &str) -> Result<RefreshBody> {
+async fn refresh_token(
+    http: &reqwest::Client,
+    refresh_token: &str,
+) -> std::result::Result<RefreshBody, RefreshFailure> {
     let response = http
         .post(OPENAI_OAUTH_TOKEN_URL)
         .header("content-type", "application/x-www-form-urlencoded")
@@ -267,20 +375,23 @@ async fn refresh_token(http: &reqwest::Client, refresh_token: &str) -> Result<Re
         ])
         .send()
         .await
-        .map_err(|err| AppError::Network(format!("openai oauth refresh failed: {err}")))?;
+        .map_err(|err| RefreshFailure::Other(AppError::Network(format!("openai oauth refresh failed: {err}"))))?;
 
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        return Err(AppError::Auth(format!(
+        if refresh_refused(status.as_u16(), &body) {
+            return Err(RefreshFailure::Refused(format!("renewal refused ({status})")));
+        }
+        return Err(RefreshFailure::Other(AppError::Auth(format!(
             "openai oauth refresh failed with {status}: {body}"
-        )));
+        ))));
     }
 
     response
         .json()
         .await
-        .map_err(|err| AppError::Decode(format!("invalid openai oauth refresh body: {err}")))
+        .map_err(|err| RefreshFailure::Other(AppError::Decode(format!("invalid openai oauth refresh body: {err}"))))
 }
 
 fn persist_refresh(
@@ -314,6 +425,7 @@ fn persist_refresh(
     root.tokens.plan_type =
         token_plan_type(access).or_else(|| id_token_plan_type.or(previous_plan_type));
     root.last_refresh_ms = Some(now_ms());
+    root.disconnected = None; // Accepted again
 
     write_auth_file(path, &root)
 }
@@ -470,6 +582,7 @@ fn save_oauth_tokens(
             expires_at_ms: Some(expires_at_ms),
         },
         last_refresh_ms: Some(now_ms()),
+        disconnected: None,
     };
     write_auth_file(path, &auth)?;
     Ok(status_from_auth(&auth))
@@ -496,7 +609,8 @@ fn status_from_auth(auth: &StoredAuth) -> OpenAiAuthStatus {
         return OpenAiAuthStatus::disconnected();
     }
     OpenAiAuthStatus {
-        connected: !auth.tokens.access_token.is_empty(),
+        connected: !auth.tokens.access_token.is_empty() && auth.disconnected.is_none(),
+        needs_reconnect: auth.disconnected.is_some(),
         email: auth.tokens.email.clone(),
         account_id: auth
             .tokens
@@ -591,4 +705,58 @@ fn apply_permissions(path: &Path) -> Result<()> {
 #[cfg(not(unix))]
 fn apply_permissions(_path: &Path) -> Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod comptes_tests {
+    //! Refused logins (no network involved).
+    use super::*;
+    use serde_json::json;
+
+    fn login(name: &str, refresh: &str, expires_at_ms: i64) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("axecode-openai-comptes-{name}-{}", generate_state()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("openai-auth.json");
+        let json = json!({"provider": "openai", "authMode": "oauth",
+            "tokens": {"accessToken": "acc", "refreshToken": refresh, "expiresAtMs": expires_at_ms, "email": "a@b.c"}});
+        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        path
+    }
+
+    #[test]
+    fn only_a_refusal_disconnects() {
+        assert!(refresh_refused(400, r#"{"error":{"code":"refresh_token_reused"}}"#));
+        assert!(refresh_refused(400, r#"{"error":"invalid_grant"}"#));
+        assert!(refresh_refused(401, ""));
+        assert!(!refresh_refused(400, "bad request"));
+        assert!(!refresh_refused(429, ""));
+        assert!(!refresh_refused(502, "invalid_grant"));
+    }
+
+    #[test]
+    fn refused_login_is_marked_until_a_new_login() {
+        let path = login("refus", "ref", now_ms() + 3_600_000);
+        assert!(load_auth_status(&path).unwrap().connected);
+        assert!(refused(Some(&path), "renewal refused (401)").to_string().contains("reconnect"));
+        let status = load_auth_status(&path).unwrap();
+        assert!(!status.connected && status.needs_reconnect);
+        assert_eq!(status.email.as_deref(), Some("a@b.c"), "the account stays known (reconnect replaces it)");
+        assert!(Credential::from_axecode_auth_file(&path).unwrap().is_none());
+        persist_refresh(&path, None, "acc-2", "ref-2", &None, now_ms() + 1000).unwrap();
+        assert!(load_auth_status(&path).unwrap().connected);
+        mark_disconnected(&path, "x").unwrap();
+        save_oauth_tokens(&path, "id", "acc-3", "ref-3", Some(3600)).unwrap();
+        let status = load_auth_status(&path).unwrap();
+        assert!(status.connected && !status.needs_reconnect);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn expired_login_without_renewal_is_marked() {
+        let path = login("sans-renouvellement", "", 1);
+        let credential = Credential::from_axecode_auth_file(&path).unwrap().unwrap();
+        assert!(credential.bearer(&reqwest::Client::new()).await.is_err());
+        assert!(load_auth_status(&path).unwrap().needs_reconnect);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
 }

@@ -5,6 +5,8 @@ use crate::*;
 pub(super) struct OpenAiProviderStatus {
     pub(super) connected: bool,
     pub(super) connection_state: String,
+    /// Compte refusé : « Déconnecté – Reconnecter ».
+    pub(super) needs_reconnect: bool,
     pub(super) email: Option<String>,
     pub(super) account_id: Option<String>,
     pub(super) plan_type: Option<String>,
@@ -26,6 +28,8 @@ pub(super) struct StartOpenAiLoginOutput {
 pub(super) struct AnthropicProviderStatus {
     pub(super) connected: bool,
     pub(super) connection_state: String,
+    /// Compte refusé : « Déconnecté – Reconnecter ».
+    pub(super) needs_reconnect: bool,
     // Account of the Claude subscription.
     pub(super) email: Option<String>,
     pub(super) plan_type: Option<String>,

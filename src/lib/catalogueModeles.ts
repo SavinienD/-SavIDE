@@ -159,9 +159,17 @@ export function modeleDeRemplacement(value: string, entrees: readonly ModelEntry
   const proposes = entrees.filter((m) => !m.masque);
   const memeFournisseur = proposes.filter((m) => m.provider === provider);
   const fam = famille(nom);
+  // Compte déconnecté (« anthropic » ou « anthropic~2 ») : le même modèle sur un autre
+  // compte du même fournisseur avant tout autre fournisseur.
+  const base = provider.split("~")[0];
+  const memeBase = proposes.filter((m) => m.provider.split("~")[0] === base);
+  const deLaFamille = (liste: readonly ModelEntry[]) =>
+    fam ? liste.find((m) => famille(m.value.slice(m.provider.length + 1)) === fam) : undefined;
   return (
-    (fam ? memeFournisseur.find((m) => famille(m.value.slice(provider.length + 1)) === fam) : undefined) ??
+    deLaFamille(memeFournisseur) ??
     memeFournisseur[0] ??
+    deLaFamille(memeBase) ??
+    memeBase[0] ??
     proposes[0] ??
     entrees[0]
   );

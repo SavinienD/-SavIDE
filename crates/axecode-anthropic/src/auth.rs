@@ -48,6 +48,9 @@ pub struct AnthropicAuthStatus {
     pub email: Option<String>,
     /// Plan shown by Anthropic ("Pro", "Max"…), when known.
     pub plan: Option<String>,
+    /// Login refused by Anthropic (renewal revoked or expired): shown
+    /// « Déconnecté – Reconnecter », its models withdrawn, until a new login.
+    pub needs_reconnect: bool,
 }
 
 impl AnthropicAuthStatus {
@@ -58,6 +61,7 @@ impl AnthropicAuthStatus {
             last_refresh_ms: None,
             email: None,
             plan: None,
+            needs_reconnect: false,
         }
     }
 }
@@ -242,6 +246,18 @@ struct StoredAuth {
     last_refresh_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     account: Option<AnthropicAccount>,
+    /// Set when Anthropic refused the renewal; removed by a new login or a
+    /// successful renewal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    disconnected: Option<Disconnected>,
+}
+
+/// A login Anthropic no longer accepts (never a token in `reason`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Disconnected {
+    at_ms: i64,
+    reason: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -283,6 +299,10 @@ impl Credential {
             .map_err(|err| AppError::Auth(format!("invalid auth file: {err}")))?;
 
         if payload.provider != "anthropic" || payload.auth_mode != "oauth" {
+            return Ok(None);
+        }
+        // Refused login: no provider (its models are withdrawn).
+        if payload.disconnected.is_some() {
             return Ok(None);
         }
 
@@ -345,10 +365,36 @@ impl Credential {
                 }
 
                 if guard.refresh.is_empty() {
-                    return Err(AppError::Auth(ANTHROPIC_RECONNECT_MESSAGE.into()));
+                    return Err(refused(&guard, "no refresh token"));
                 }
 
-                let fresh = refresh_token(http, &guard.refresh).await?;
+                let fresh = match refresh_token(http, &guard.refresh).await {
+                    Ok(fresh) => fresh,
+                    Err(RefreshFailure::Other(err)) => return Err(err),
+                    Err(RefreshFailure::Refused(reason)) => {
+                        // The same login file may have been renewed by another
+                        // holder (background service, other window): its tokens are tried first.
+                        let stored = guard
+                            .source_path
+                            .as_deref()
+                            .and_then(stored_tokens)
+                            .filter(|t| !t.refresh_token.is_empty() && t.refresh_token != guard.refresh);
+                        let Some(stored) = stored else {
+                            return Err(refused(&guard, &reason));
+                        };
+                        guard.access = stored.access_token;
+                        guard.refresh = stored.refresh_token;
+                        guard.expires_at_ms = stored.expires_at_ms.unwrap_or(0);
+                        if !is_expired(guard.expires_at_ms) && refresh_access != Some(guard.access.as_str()) {
+                            return Ok(guard.access.clone());
+                        }
+                        match refresh_token(http, &guard.refresh).await {
+                            Ok(fresh) => fresh,
+                            Err(RefreshFailure::Other(err)) => return Err(err),
+                            Err(RefreshFailure::Refused(reason)) => return Err(refused(&guard, &reason)),
+                        }
+                    }
+                };
                 let expires_at_ms = expires_at(fresh.expires_in);
 
                 guard.access = fresh.access_token.clone();
@@ -394,6 +440,46 @@ fn is_expired(expires_at_ms: i64) -> bool {
     now_ms() + REFRESH_SKEW_MS >= expires_at_ms
 }
 
+/// Renewal refused: the login file is marked (every view then says
+/// « Déconnecté – Reconnecter » and the account's models are withdrawn).
+fn refused(token: &OAuthToken, reason: &str) -> AppError {
+    tracing::warn!(reason, "anthropic login refused: marked disconnected");
+    if let Some(path) = token.source_path.as_deref() {
+        if let Err(err) = mark_disconnected(path, reason) {
+            tracing::warn!(error = %err, "unable to mark the anthropic login disconnected");
+        }
+    }
+    AppError::Auth(ANTHROPIC_RECONNECT_MESSAGE.into())
+}
+
+/// Refusal of the login itself (revoked or expired renewal), as opposed to
+/// a network failure, a rate limit or a server error (the login is kept).
+pub fn refresh_refused(status: u16, body: &str) -> bool {
+    matches!(status, 401 | 403) || (status == 400 && body.contains("invalid_grant"))
+}
+
+/// Marks the login stored at `path` as refused (absent file: nothing).
+pub fn mark_disconnected(path: &Path, reason: &str) -> Result<()> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(AppError::Auth(format!("unable to re-read auth file: {err}"))),
+    };
+    let mut root: StoredAuth = serde_json::from_slice(&bytes)
+        .map_err(|err| AppError::Auth(format!("unable to parse auth file: {err}")))?;
+    if root.disconnected.is_some() {
+        return Ok(());
+    }
+    root.disconnected = Some(Disconnected { at_ms: now_ms(), reason: reason.chars().take(200).collect() });
+    write_auth_file(path, &root)
+}
+
+/// Tokens currently stored at `path` (a usable login only).
+fn stored_tokens(path: &Path) -> Option<StoredTokens> {
+    let root: StoredAuth = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    (root.provider == "anthropic" && root.auth_mode == "oauth" && root.disconnected.is_none()).then_some(root.tokens)
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -415,7 +501,16 @@ struct TokenResponse {
     account: Option<serde_json::Value>,
 }
 
-async fn refresh_token(http: &reqwest::Client, refresh_token: &str) -> Result<TokenResponse> {
+enum RefreshFailure {
+    /// Anthropic refused the renewal (revoked or expired): reason, never a token.
+    Refused(String),
+    Other(AppError),
+}
+
+async fn refresh_token(
+    http: &reqwest::Client,
+    refresh_token: &str,
+) -> std::result::Result<TokenResponse, RefreshFailure> {
     let response = http
         .post(ANTHROPIC_OAUTH_TOKEN_URL)
         .header("content-type", "application/json")
@@ -427,20 +522,23 @@ async fn refresh_token(http: &reqwest::Client, refresh_token: &str) -> Result<To
         }))
         .send()
         .await
-        .map_err(|err| AppError::Network(format!("anthropic oauth refresh failed: {err}")))?;
+        .map_err(|err| RefreshFailure::Other(AppError::Network(format!("anthropic oauth refresh failed: {err}"))))?;
 
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        return Err(AppError::Auth(format!(
+        if refresh_refused(status.as_u16(), &body) {
+            return Err(RefreshFailure::Refused(format!("renewal refused ({status})")));
+        }
+        return Err(RefreshFailure::Other(AppError::Auth(format!(
             "anthropic oauth refresh failed with {status}: {body}"
-        )));
+        ))));
     }
 
     response
         .json()
         .await
-        .map_err(|err| AppError::Decode(format!("invalid anthropic oauth refresh body: {err}")))
+        .map_err(|err| RefreshFailure::Other(AppError::Decode(format!("invalid anthropic oauth refresh body: {err}"))))
 }
 
 fn persist_refresh(
@@ -461,6 +559,7 @@ fn persist_refresh(
     root.last_refresh_ms = Some(now_ms());
     let merged = root.account.take().unwrap_or_default().merged(account);
     root.account = (!merged.is_empty()).then_some(merged);
+    root.disconnected = None; // Accepted again
 
     write_auth_file(path, &root)
 }
@@ -618,6 +717,7 @@ fn save_oauth_tokens(
         },
         last_refresh_ms: Some(now_ms()),
         account: (!account.is_empty()).then_some(account),
+        disconnected: None,
     };
     write_auth_file(path, &auth)?;
     Ok(status_from_auth(&auth))
@@ -644,11 +744,12 @@ fn status_from_auth(auth: &StoredAuth) -> AnthropicAuthStatus {
         return AnthropicAuthStatus::disconnected();
     }
     AnthropicAuthStatus {
-        connected: !auth.tokens.access_token.is_empty(),
+        connected: !auth.tokens.access_token.is_empty() && auth.disconnected.is_none(),
         expires_at_ms: auth.tokens.expires_at_ms,
         last_refresh_ms: auth.last_refresh_ms,
         email: auth.account.as_ref().and_then(|a| a.email.clone()),
         plan: auth.account.as_ref().and_then(|a| a.plan.clone()),
+        needs_reconnect: auth.disconnected.is_some(),
     }
 }
 
@@ -796,6 +897,50 @@ mod comptes_tests {
         assert_eq!(load_auth_status(&path).unwrap().email.as_deref(), Some("claude@example.com"));
         let again = ensure_account(&http, &path, Some("http://127.0.0.1:9/none")).await.unwrap();
         assert_eq!(again.plan.as_deref(), Some("Max"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn only_a_refusal_disconnects() {
+        assert!(refresh_refused(400, r#"{"error":"invalid_grant","error_description":"revoked"}"#));
+        assert!(refresh_refused(401, ""));
+        assert!(refresh_refused(403, ""));
+        assert!(!refresh_refused(400, r#"{"error":"invalid_request"}"#));
+        assert!(!refresh_refused(429, ""));
+        assert!(!refresh_refused(500, "invalid_grant"));
+    }
+
+    #[test]
+    fn refused_login_is_marked_until_a_new_login() {
+        let path = temp_file("refus");
+        old_login(&path, "acc-1", "ref-1");
+        assert!(load_auth_status(&path).unwrap().connected);
+        let token = OAuthToken { access: "acc-1".into(), refresh: "ref-1".into(), expires_at_ms: 0, source_path: Some(path.clone()) };
+        assert!(refused(&token, "renewal refused (400 Bad Request)").to_string().contains("reconnect"));
+        let status = load_auth_status(&path).unwrap();
+        assert!(!status.connected && status.needs_reconnect);
+        assert!(Credential::from_axecode_auth_file(&path).unwrap().is_none(), "no provider for a refused login");
+        assert!(stored_tokens(&path).is_none());
+        // A renewal that succeeded elsewhere, or a new login, removes the mark.
+        persist_refresh(&path, "acc-2", "ref-2", now_ms() + 1000, AnthropicAccount::default()).unwrap();
+        let status = load_auth_status(&path).unwrap();
+        assert!(status.connected && !status.needs_reconnect);
+        mark_disconnected(&path, "x").unwrap();
+        save_oauth_tokens(&path, "acc-3", "ref-3", 3600, AnthropicAccount::default()).unwrap();
+        assert!(load_auth_status(&path).unwrap().connected);
+        mark_disconnected(&path.with_file_name("absent.json"), "x").unwrap();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn expired_login_without_renewal_is_marked() {
+        let path = temp_file("sans-renouvellement");
+        let json = json!({"provider": "anthropic", "authMode": "oauth", "tokens": {"accessToken": "a", "refreshToken": "", "expiresAtMs": 1}});
+        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        let credential = Credential::from_axecode_auth_file(&path).unwrap().unwrap();
+        assert!(credential.bearer_or_key(&reqwest::Client::new()).await.is_err());
+        assert!(load_auth_status(&path).unwrap().needs_reconnect);
+        assert!(Credential::from_axecode_auth_file(&path).unwrap().is_none());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

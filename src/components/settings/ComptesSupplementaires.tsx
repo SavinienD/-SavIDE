@@ -2,13 +2,16 @@
 // (deuxième compte Claude, deuxième compte ChatGPT…) sous la carte du compte principal :
 // e-mail et offre de chacun, « Déconnecter » (ce compte seul), « Ajouter un compte » (connexion
 // OAuth dans le navigateur, jetons gardés à part ; le même compte reconnecté remplace l'ancien).
+// Liste lue dans la source unique du moteur (comptes.rs) : un compte refusé
+// par le fournisseur reste listé « Déconnecté – Reconnecter » (orange), sans modèles ; le
+// reconnecter le remplace (même e-mail). Chaque changement prévient la carte du fournisseur.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "@iconify/react";
 import { invoke } from "@tauri-apps/api/core";
 import { api } from "../../lib/ipc";
 import { PROVIDERS_CHANGED_EVENT } from "../../axe/providers";
 import { libelleOffre } from "../../lib/comptesFournisseurs";
-import type { CompteModele } from "../../lib/comptesModeles";
+import { COMPTES_CHANGED_EVENT, type CompteModele } from "../../lib/comptesModeles";
 
 type Props = {
   /** « anthropic » ou « openai ». */
@@ -56,6 +59,7 @@ export function ComptesSupplementaires({ base, principalConnecte }: Props) {
       setMessage(erreur);
       void charger();
       window.dispatchEvent(new CustomEvent(PROVIDERS_CHANGED_EVENT));
+      window.dispatchEvent(new CustomEvent(COMPTES_CHANGED_EVENT));
     },
     [charger],
   );
@@ -95,6 +99,7 @@ export function ComptesSupplementaires({ base, principalConnecte }: Props) {
       const liste = await invoke<CompteModele[]>("disconnect_provider_account", { providerId });
       setComptes((Array.isArray(liste) ? liste : []).filter((c) => c.base === base && c.providerId !== base));
       window.dispatchEvent(new CustomEvent(PROVIDERS_CHANGED_EVENT));
+      window.dispatchEvent(new CustomEvent(COMPTES_CHANGED_EVENT));
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -107,13 +112,40 @@ export function ComptesSupplementaires({ base, principalConnecte }: Props) {
     <div className="settings-pane__comptes" data-comptes={base}>
       {comptes.map((c) => {
         const offre = libelleOffre(c.plan ?? null);
+        const aReconnecter = Boolean(c.needsReconnect) || c.connected === false;
         return (
-          <div key={c.providerId} className="settings-pane__compte" data-compte-ajoute={c.providerId}>
+          <div
+            key={c.providerId}
+            className="settings-pane__compte"
+            data-compte-ajoute={c.providerId}
+            data-etat={aReconnecter ? "a-reconnecter" : "connecte"}
+          >
             <Icon icon="solar:user-circle-linear" width={14} height={14} />
             <span className="settings-pane__compte-email" title={c.email ?? c.providerId}>
               {c.email ?? `Compte ${c.providerId.split("~")[1] ?? ""}`}
             </span>
             {offre && <span className="settings-pane__compte-offre">{offre}</span>}
+            {aReconnecter && (
+              <span className="settings-pane__chip" data-tone="warn" title="Le fournisseur a refusé cette connexion : ses modèles sont retirés">
+                <span className="settings-pane__chip-dot" />
+                Déconnecté – Reconnecter
+              </span>
+            )}
+            {aReconnecter && !enConnexion && (
+              <button
+                type="button"
+                className="settings-pane__btn"
+                data-primary="true"
+                data-action="reconnecter-compte"
+                data-compte={c.providerId}
+                disabled={occupe !== null}
+                onClick={() => void ajouter()}
+                title="Se reconnecter avec ce compte (il remplace l'ancienne connexion)"
+              >
+                <Icon icon="solar:login-2-linear" width={13} height={13} />
+                <span>Reconnecter</span>
+              </button>
+            )}
             <button
               type="button"
               className="settings-pane__btn"
@@ -121,8 +153,8 @@ export function ComptesSupplementaires({ base, principalConnecte }: Props) {
               data-compte={c.providerId}
               disabled={occupe !== null}
               onClick={() => void deconnecter(c.providerId)}
-              title="Déconnecter ce compte seulement"
-              aria-label={`Déconnecter ${c.email ?? c.providerId}`}
+              title={aReconnecter ? "Retirer ce compte" : "Déconnecter ce compte seulement"}
+              aria-label={`${aReconnecter ? "Retirer" : "Déconnecter"} ${c.email ?? c.providerId}`}
             >
               <Icon icon={occupe === c.providerId ? "solar:refresh-linear" : "solar:logout-2-linear"} width={13} height={13} />
             </button>

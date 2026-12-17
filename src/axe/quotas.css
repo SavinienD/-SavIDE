@@ -41,3 +41,6 @@
 .axe-quota__repere { position: absolute; top: -2px; width: 1px; height: 8px; background: var(--text-3); }
 .axe-quota__alerte { color: var(--danger); }
 .axe-quota button:focus-visible, .axe-quota input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Compte refusé par le fournisseur : « Déconnecté – Reconnecter » en orange. */
+.axe-quota__provider[data-deconnecte="true"] .axe-quota__error { color: var(--warn); }
+.axe-quota__provider[data-deconnecte="true"] .axe-quota__nom { color: var(--text-2); }

@@ -45,6 +45,7 @@ import { NavigateurReglages } from "./navigateur/NavigateurReglages";
 import { oublierSectionReglages, sectionReglagesDemandee } from "../lib/sectionReglages"; // parcours-collegue
 import { PythonSkillPreview, isPySkillEnabled } from "./settings/PythonSkillPreview";
 import { ComptesSupplementaires } from "./settings/ComptesSupplementaires";
+import { COMPTES_CHANGED_EVENT } from "../lib/comptesModeles";
 import { MenuHarnais, usePartageHarnais } from "./settings/HarnaisPartage";
 import { SkillsExternes } from "./settings/SkillsExternes";
 import { ImportMcp } from "./settings/ImportMcp";
@@ -423,6 +424,17 @@ export function SettingsPane({ workspacePath }: Props) {
       setProvidersLoading(false);
     }
   }, [loadConfiguredProviders]);
+
+  // Un compte ajouté, fusionné ou retiré sous la carte peut changer le compte
+  // principal (doublon fusionné, compte ajouté devenu principal) : les cartes relisent leur état.
+  useEffect(() => {
+    const relire = () => {
+      void loadAnthropicStatus();
+      void loadOpenAiStatus();
+    };
+    window.addEventListener(COMPTES_CHANGED_EVENT, relire);
+    return () => window.removeEventListener(COMPTES_CHANGED_EVENT, relire);
+  }, [loadAnthropicStatus, loadOpenAiStatus]);
 
   const loadGoogleStatus = useCallback(async () => {
     setProvidersLoading(true);
@@ -1908,21 +1920,29 @@ function ProviderCard({
   const state = status?.connectionState ?? "disconnected";
   const connected = Boolean(status?.connected);
   const connecting = state === "connecting";
+  // Compte refusé par le fournisseur (renouvellement révoqué ou expiré) :
+  // « Déconnecté – Reconnecter » en orange, son e-mail montré, bouton « Reconnecter ».
+  const aReconnecter =
+    !connected && !connecting && Boolean(status && "needsReconnect" in status && status.needsReconnect);
   const error = state === "error" ? status?.error : null;
   const statusLabel = connecting
     ? "Connexion…"
     : connected
       ? "Connecté"
-      : state === "error"
-        ? "À vérifier"
-        : "Non connecté";
+      : aReconnecter
+        ? "Déconnecté – Reconnecter"
+        : state === "error"
+          ? "À vérifier"
+          : "Non connecté";
   const statusTone = connecting
     ? "pending"
     : connected
       ? "ok"
-      : state === "error"
-        ? "error"
-        : "off";
+      : aReconnecter
+        ? "warn"
+        : state === "error"
+          ? "error"
+          : "off";
   const meta = connectedMeta.filter((item): item is string => Boolean(item));
   const email = account?.email ?? null;
   const offre = account?.offre ?? null;
@@ -1942,13 +1962,14 @@ function ProviderCard({
             </span>
           </div>
           <p>{description}</p>
-          {connected && (meta.length > 0 || email || offre) && (
+          {(connected || aReconnecter) && ((connected && meta.length > 0) || email || offre) && (
             <div className="settings-pane__provider-meta">
               {email && <span data-compte="email" title={email}>{email}</span>}
               {offre && <span data-compte="offre">{offre}</span>}
-              {meta.map((item) => (
-                <span key={item}>{item}</span>
-              ))}
+              {connected &&
+                meta.map((item) => (
+                  <span key={item}>{item}</span>
+                ))}
             </div>
           )}
           {error && <div className="settings-pane__provider-error">{error}</div>}
@@ -1989,7 +2010,7 @@ function ProviderCard({
               width={13}
               height={13}
             />
-            <span>{busy ? "Ouverture…" : "Connecter"}</span>
+            <span>{busy ? "Ouverture…" : aReconnecter ? "Reconnecter" : "Connecter"}</span>
           </button>
         )}
       </div>

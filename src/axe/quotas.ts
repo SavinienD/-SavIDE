@@ -27,7 +27,19 @@ export type ProviderQuota = {
   supported: boolean;
   error: string | null;
   windows: QuotaWindow[];
+  /** Compte refusé par le fournisseur : « Déconnecté – Reconnecter » (orange). */
+  deconnecte?: boolean;
 };
+
+/** Comptes refusés d'un rapport (clé stable) : quand elle change, le choix du
+ *  modèle et Réglages relisent la liste des comptes (modèles retirés ou revenus). */
+export function cleComptesDeconnectes(report: QuotaReport | null | undefined): string {
+  return (report?.providers ?? [])
+    .filter((p) => p.deconnecte)
+    .map((p) => p.provider)
+    .sort()
+    .join(",");
+}
 
 export type QuotaReport = { fetchedAtMs: number; providers: ProviderQuota[] };
 

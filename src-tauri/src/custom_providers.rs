@@ -299,7 +299,9 @@ pub(crate) fn install_custom_providers(registry: &Registry) -> std::result::Resu
     let mut guard = registry
         .lock()
         .map_err(|_| "registre des fournisseurs indisponible".to_string())?;
-    guard.retain(|id, _| is_native_provider_id(id));
+    // Les comptes d'abonnement ajoutés (anthropic~2, openai~2…) sont gardés :
+    // avant, ils disparaissaient du registre au démarrage (plus aucun modèle de ces comptes).
+    guard.retain(|id, _| is_native_provider_id(id) || crate::comptes::est_compte(id));
     let ids = built.iter().map(|(id, _)| id.clone()).collect();
     for (id, provider) in built {
         guard.insert(id, provider);

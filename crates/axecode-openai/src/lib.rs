@@ -16,6 +16,7 @@ pub use auth::{
 };
 // several ChatGPT accounts, each in its own file.
 pub use auth::{exchange_oauth_code_into, load_auth_status};
+pub use auth::{mark_disconnected, refresh_refused};
 pub use client::{OpenAiConfig, OpenAiProvider};
 pub use compatible::{compatible_provider, Dialect};
 pub use model_info::{MODEL_ID, MODEL_MAX_OUTPUT, MODEL_WINDOW};

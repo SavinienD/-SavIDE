@@ -212,6 +212,8 @@ pub fn run() {
     // migration — data of the old name copied once into the new folders,
     // before the store, the daemon and the webview open them. Never fatal.
     axecode_app::migration::run_at_startup();
+    // Doublons de comptes déjà enregistrés fusionnés, compte principal rétabli.
+    comptes::migrer();
 
     let store = AppStore::open_default().expect("unable to open app store");
     let openrouter_models = store.load_openrouter_models().unwrap_or_default();

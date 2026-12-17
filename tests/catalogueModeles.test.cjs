@@ -145,6 +145,18 @@ test("conversation sur un modèle retiré : remplaçant de la même famille, sin
   assert.equal(C.modeleDeRemplacement("inconnu:x", out).value, out[0].value);
 });
 
+test("compte déconnecté : le même modèle sur un autre compte du même fournisseur", () => {
+  const out = C.completerCatalogue(base, { modeles: { anthropic: [cat("claude-fable-5-2", { defaut: true }), cat("claude-opus-5-5")] } })
+    .filter((m) => m.provider === "openai")
+    .concat([
+      { value: "anthropic~2:claude-fable-5-2", provider: "anthropic~2", label: "Fable", thinking: ["off"], defaultThinking: "off" },
+      { value: "anthropic~2:claude-opus-5-5", provider: "anthropic~2", label: "Opus", thinking: ["off"], defaultThinking: "off" },
+    ]);
+  assert.equal(C.modeleDeRemplacement("anthropic:claude-opus-5-5", out).value, "anthropic~2:claude-opus-5-5");
+  assert.equal(C.modeleDeRemplacement("anthropic:claude-instant-1", out).value, "anthropic~2:claude-fable-5-2");
+  assert.equal(C.modeleDeRemplacement("anthropic~3:claude-opus-4-1", out).value, "anthropic~2:claude-opus-5-5");
+});
+
 test("panne réseau ou moteur ancien : sans liste calculée, le repli (et l'ancien complément)", () => {
   assert.deepEqual(C.completerCatalogue(base, { modeles: {} }), base);
   assert.deepEqual(C.completerCatalogue(base, { modeles: { openai: [] } }), base);

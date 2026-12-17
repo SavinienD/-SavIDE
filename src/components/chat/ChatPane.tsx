@@ -82,7 +82,7 @@ import { IndicateursSession } from "./IndicateursSession"; // commandes
 import { MenuModeles } from "./MenuModeles";
 import { useCatalogueModeles } from "../../lib/useCatalogueModeles";
 import { modeleDeRemplacement, modelesProposes } from "../../lib/catalogueModeles";
-import { modelesAvecComptes, type CompteModele } from "../../lib/comptesModeles";
+import { fournisseursUtilisables, modelesAvecComptes, type CompteModele } from "../../lib/comptesModeles";
 import { estReveilGuet, formatHeure, texteRelanceSansFin, texteReveil } from "./logiqueIndicateurs"; // commandes
 import { ValidationActions } from "./ValidationActions";
 import { BoutonValidation } from "./BoutonValidation";
@@ -876,9 +876,14 @@ export function ChatPane({
   const espaceCloud = cloudConnectionFromPath(workspacePath) !== null;
   // MODELS complété par l'API, puis un groupe par compte ajouté (anthropic~2…).
   const catalogueBrut = useCatalogueModeles();
+  // Compte déconnecté selon la liste des comptes du moteur : ses modèles retirés.
+  const fournisseursProposes = useMemo(
+    () => fournisseursUtilisables(configuredProviders, comptesModeles),
+    [configuredProviders, comptesModeles],
+  );
   const catalogue = useMemo(
-    () => modelesAvecComptes(catalogueBrut, configuredProviders, comptesModeles),
-    [catalogueBrut, configuredProviders, comptesModeles],
+    () => modelesAvecComptes(catalogueBrut, fournisseursProposes, comptesModeles),
+    [catalogueBrut, fournisseursProposes, comptesModeles],
   );
   const allModels = useMemo(() => {
     const base = modelsWithOpenRouter(openRouterModels, customModels, catalogue);
@@ -888,8 +893,8 @@ export function ChatPane({
     () =>
       espaceCloud
         ? modelesEspace(activeModel)
-        : availableModelsForProviders(configuredProviders, openRouterModels, customModels, catalogue),
-    [espaceCloud, activeModel, configuredProviders, openRouterModels, customModels, catalogue],
+        : availableModelsForProviders(fournisseursProposes, openRouterModels, customModels, catalogue),
+    [espaceCloud, activeModel, fournisseursProposes, openRouterModels, customModels, catalogue],
   );
 
   const baseModeSelections = useMemo(
