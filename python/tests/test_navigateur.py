@@ -27,7 +27,7 @@ def hote(monkeypatch):
 def test_dans_les_modules():
     assert "navigateur" in MODULES
     assert navigateur.__all__ == [
-        "ouvrir", "lire", "cliquer", "remplir", "touche", "attendre", "capture",
+        "ouvrir", "lire", "cliquer", "remplir", "touche", "attendre", "etapes", "capture",
         "onglets", "nouvel_onglet", "changer_onglet", "fermer_onglet",
     ]
     assert "onglets" in navigateur.__doc__.splitlines()[0]
@@ -80,12 +80,28 @@ def test_actions(hote):
     assert [v[1] for v in vus] == [{"ref": "e3"}, {"ref": "e4"}, {"ref": "e5"}, {"ref": "e2", "texte": "a@b.fr"}, {"nom": "Tab"}]
 
 
+def test_attendre_dans_l_appli(hote):
+    vus, rep = hote
+    rep["navigateur.attendre"] = [{"trouve": True, "par": "texte"}, {"trouve": False}]
+    assert navigateur.attendre("Bienvenue", timeout=5) is True
+    assert navigateur.attendre("#absent", timeout=999, onglet="o2") is False
+    assert vus == [
+        ("navigateur.attendre", {"cible": "Bienvenue", "timeout": 5.0}),
+        ("navigateur.attendre", {"cible": "#absent", "timeout": 120.0, "onglet": "o2"}),
+    ]
+
+
 def test_attendre(hote, monkeypatch):
     vus, rep = hote
     monkeypatch.setattr(navigateur.time, "sleep", lambda s: None)
+
+    def ancienne(p):
+        raise bridge.HostError("navigateur.attendre : méthode inconnue du navigateur intégré : attendre")
+
+    rep["navigateur.attendre"] = ancienne
     rep["navigateur.trouver"] = [{"trouve": False}, {"trouve": False}, {"trouve": True}]
     assert navigateur.attendre("Bienvenue", timeout=5) is True
-    assert len(vus) == 3 and vus[0] == ("navigateur.trouver", {"cible": "Bienvenue"})
+    assert len(vus) == 4 and vus[1] == ("navigateur.trouver", {"cible": "Bienvenue"})
     rep["navigateur.trouver"] = lambda p: {"trouve": False}
     assert navigateur.attendre("#absent", timeout=0) is False
 
@@ -143,7 +159,7 @@ def test_onglet_vise_sans_le_changer(hote, tmp_path, monkeypatch):
     rep["navigateur.ouvrir"] = {"ok": True, "onglet": "o2", "url": "http://b/", "titre": "B"}
     rep["navigateur.lire"] = lambda p: {"onglet": p.get("onglet", "o1"), "url": "http://b/", "titre": "B", "lignes": ["x"]}
     rep["navigateur.cliquer"] = {"ok": True, "element": "lien", "onglet": "o2", "url": "http://b/", "titre": "B"}
-    rep["navigateur.trouver"] = {"trouve": True}
+    rep["navigateur.attendre"] = {"trouve": True}
     rep["navigateur.capture"] = lambda p: {"chemin": p["chemin"], "octets": 1, "onglet": p.get("onglet")}
     navigateur.ouvrir("http://b/", onglet="o2")
     navigateur.lire(onglet="o2")
@@ -171,8 +187,113 @@ def test_attendre_onglet_ferme(hote):
     vus, rep = hote
 
     def absent(p):
-        raise bridge.HostError("navigateur.trouver : onglet « o9 » introuvable : voir navigateur.onglets()")
+        raise bridge.HostError("navigateur.attendre : onglet « o9 » introuvable : voir navigateur.onglets()")
 
-    rep["navigateur.trouver"] = absent
+    rep["navigateur.attendre"] = absent
     with pytest.raises(bridge.HostError):
         navigateur.attendre("x", timeout=5, onglet="o9")
+
+
+def test_cibles_ref_selecteur_ou_nom(hote):
+    vus, rep = hote
+    rep["navigateur.cliquer"] = {"ok": True, "element": "bouton « Envoyer »"}
+    for cible in ("e3", "[e3]", 3, " 3 "):
+        navigateur.cliquer(cible)
+    navigateur.cliquer("Envoyer")
+    navigateur.cliquer("[name=q]")
+    navigateur.cliquer("button.ok")
+    assert [v[1]["ref"] for v in vus] == ["e3", "e3", "e3", "e3", "Envoyer", "[name=q]", "button.ok"]
+
+
+def test_etapes_un_seul_appel(hote):
+    vus, rep = hote
+    rep["navigateur.etapes"] = {
+        "etapes": [
+            {"action": "ouvrir", "ok": True, "ms": 120, "resultat": {"onglet": "o1", "url": "http://a/", "titre": "Essai"}},
+            {"action": "remplir", "ok": True, "ms": 4, "resultat": {"element": "champ « Nom »"}},
+            {"action": "cliquer", "ok": True, "ms": 95, "resultat": {"element": "bouton « Envoyer »", "url": "http://a/merci", "titre": "Merci"}},
+            {"action": "attendre", "ok": True, "ms": 3, "resultat": {"trouve": True}},
+        ],
+        "total": 4,
+        "page": {"onglet": "o1", "url": "http://a/merci", "titre": "Merci", "lignes": ["# Bienvenue"]},
+        "ms": 230,
+    }
+    sortie = navigateur.etapes([
+        ("ouvrir", "http://a/"),
+        ("remplir", "#nom", "Dupont"),
+        ["clic", "Envoyer"],
+        {"action": "attendre", "cible": "Bienvenue", "timeout": 5},
+    ])
+    assert len(vus) == 1
+    methode, params = vus[0]
+    assert methode == "navigateur.etapes"
+    assert params == {
+        "etapes": [
+            {"action": "ouvrir", "url": "http://a/"},
+            {"action": "remplir", "ref": "#nom", "texte": "Dupont"},
+            {"action": "cliquer", "ref": "Envoyer"},
+            {"action": "attendre", "cible": "Bienvenue", "timeout": 5.0},
+        ],
+        "continuer": False,
+        "lire": {"max_elements": 150},
+    }
+    assert sortie.splitlines() == [
+        "4/4 étapes en 230 ms",
+        "1. ouvrir · Page : Essai — http://a/ (120 ms)",
+        "2. remplir · Rempli : champ « Nom » (4 ms)",
+        "3. cliquer · Clic : bouton « Envoyer » · Page : Merci — http://a/merci (95 ms)",
+        "4. attendre · trouvé (3 ms)",
+        "",
+        "Page : Merci — http://a/merci",
+        "# Bienvenue",
+    ]
+    # La page lue à la fin sert de base à lire(delta=True).
+    rep["navigateur.lire"] = {"onglet": "o1", "url": "http://a/merci", "titre": "Merci", "lignes": ["# Bienvenue"]}
+    assert navigateur.lire(delta=True).endswith("(aucun changement)")
+
+
+def test_etapes_arret_sur_erreur_et_options(hote):
+    vus, rep = hote
+    rep["navigateur.etapes"] = {
+        "etapes": [
+            {"action": "lire", "ok": True, "ms": 5, "resultat": {"url": "http://a/", "titre": "", "lignes": ["[e1] lien « Suite »"]}},
+            {"action": "cliquer", "ok": False, "ms": 2, "erreur": "élément « Envoyer » introuvable"},
+        ],
+        "total": 3,
+        "erreur_lecture": "le navigateur intégré n'est pas ouvert",
+    }
+    sortie = navigateur.etapes(["lire", ("cliquer", "Envoyer"), ("touche", "Entrée")], lire=False, onglet="o2")
+    assert vus[0][1] == {
+        "etapes": [
+            {"action": "lire", "options": {"max_elements": 150}},
+            {"action": "cliquer", "ref": "Envoyer"},
+            {"action": "touche", "nom": "Entrée"},
+        ],
+        "continuer": False,
+        "onglet": "o2",
+    }
+    assert sortie.splitlines() == [
+        "1. lire · Page : http://a/",
+        "[e1] lien « Suite » (5 ms)",
+        "2. cliquer · ERREUR : élément « Envoyer » introuvable (2 ms)",
+        "(arrêt : étapes 3 à 3 non faites)",
+        "(page non lue : le navigateur intégré n'est pas ouvert)",
+    ]
+    navigateur.etapes([("lire", "main"), ("touche", "Tab")], continuer=True, max_elements=40)
+    assert vus[1][1]["etapes"][0] == {"action": "lire", "options": {"max_elements": 150, "selecteur": "main"}}
+    assert vus[1][1]["continuer"] is True and vus[1][1]["lire"] == {"max_elements": 40}
+
+
+def test_etapes_refusees_avant_l_appel(hote):
+    vus, _ = hote
+    for mauvaise, message in [
+        ([("voler", "x")], "action inconnue"),
+        ([("cliquer",)], "« ref » manquant"),
+        ([("ouvrir", "a", "b")], "trop d'arguments"),
+        ([42], "étape illisible"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            navigateur.etapes(mauvaise)
+    with pytest.raises(TypeError):
+        navigateur.etapes("ouvrir")
+    assert vus == []

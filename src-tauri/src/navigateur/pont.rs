@@ -137,11 +137,14 @@ where
     }
 }
 
-/// Délai d'attente du service pour une méthode (ouvrir attend le chargement de la page).
-fn delai_pour(methode: &str) -> Duration {
+/// Délai d'attente du service pour une méthode (ouvrir attend le chargement de la page,
+/// attendre son délai, etapes toute la suite).
+fn delai_pour(methode: &str, params: &Value) -> Duration {
     match methode {
         "ouvrir" | "nouvel_onglet" => Duration::from_secs(45),
         "capture" => Duration::from_secs(35),
+        "attendre" => duree_attente(params) + Duration::from_secs(20),
+        "etapes" => DUREE_MAX_ETAPES + Duration::from_secs(40),
         _ => Duration::from_secs(25),
     }
 }
@@ -154,10 +157,11 @@ pub(crate) async fn appeler_avec(chemin: &Path, methode: &str, espace: &str, par
         .map_err(|_| INDISPONIBLE.to_string())?
         .map_err(|_| INDISPONIBLE.to_string())?;
     let (lecture, mut ecriture) = flux.into_split();
+    let delai = delai_pour(methode, &params);
     let requete = Requete { jeton: fichier.jeton, methode: methode.into(), espace: espace.into(), params };
     let ligne = format!("{}\n", serde_json::to_string(&requete).map_err(texte)?);
     ecriture.write_all(ligne.as_bytes()).await.map_err(|_| INDISPONIBLE.to_string())?;
-    let reponse = lire_ligne(lecture, delai_pour(methode))
+    let reponse = lire_ligne(lecture, delai)
         .await
         .map_err(|e| format!("le navigateur intégré n'a pas répondu ({e})"))?;
     let valeur: Value = serde_json::from_str(&reponse).map_err(|_| "réponse illisible du navigateur intégré".to_string())?;
@@ -258,6 +262,116 @@ fn onglet_vise(params: &Value) -> Option<&str> {
 async fn traiter(app: &AppHandle, methode: &str, espace: &str, params: Value) -> Result<Value, String> {
     let connues: Vec<String> = app.webview_windows().keys().cloned().collect();
     let fenetre = etat::fenetre_pour(espace, &connues).ok_or_else(|| "aucune fenêtre de l'appli n'est ouverte".to_string())?;
+    if methode == "etapes" {
+        return executer_etapes(app, &fenetre, &params).await;
+    }
+    traiter_action(app, &fenetre, methode, params).await
+}
+
+/// Actions permises dans `etapes` (suite d'actions en un seul appel, comme `run_steps`).
+pub(crate) const ACTIONS_ETAPES: [&str; 7] = ["ouvrir", "lire", "cliquer", "remplir", "touche", "attendre", "trouver"];
+/// Nombre maximal d'étapes par appel.
+pub(crate) const MAX_ETAPES: usize = 50;
+/// Durée maximale d'une suite d'étapes (le service attend un peu plus : `delai_pour`).
+const DUREE_MAX_ETAPES: Duration = Duration::from_secs(200);
+
+/// Vérifie la suite d'étapes et rend, pour chacune, son action et ses paramètres
+/// (l'onglet commun `params.onglet` s'ajoute aux étapes qui n'en donnent pas).
+pub(crate) fn preparer_etapes(params: &Value) -> Result<Vec<(String, Value)>, String> {
+    let liste = params
+        .get("etapes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "paramètre « etapes » manquant (liste d'actions)".to_string())?;
+    if liste.is_empty() {
+        return Err("aucune étape à faire".into());
+    }
+    if liste.len() > MAX_ETAPES {
+        return Err(format!("trop d'étapes ({}, {MAX_ETAPES} au plus par appel)", liste.len()));
+    }
+    let onglet = onglet_vise(params).map(str::to_string);
+    liste
+        .iter()
+        .enumerate()
+        .map(|(i, etape)| {
+            let action = etape.get("action").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            if !ACTIONS_ETAPES.contains(&action) {
+                return Err(format!(
+                    "étape {} : action inconnue « {action} » (permises : {})",
+                    i + 1,
+                    ACTIONS_ETAPES.join(", ")
+                ));
+            }
+            let mut p = etape.clone();
+            if let Some(objet) = p.as_object_mut() {
+                objet.remove("action");
+                if let Some(o) = &onglet {
+                    objet.entry("onglet").or_insert_with(|| json!(o));
+                }
+            }
+            Ok((action.to_string(), p))
+        })
+        .collect()
+}
+
+/// Fait les étapes dans l'ordre, dans l'appli (un seul aller-retour avec le service) ;
+/// s'arrête à la première erreur sauf `params.continuer`. `params.lire` (options de
+/// lecture) : la page est lue à la fin, même après une erreur.
+async fn executer_etapes(app: &AppHandle, fenetre: &str, params: &Value) -> Result<Value, String> {
+    let etapes = preparer_etapes(params)?;
+    let continuer = params.get("continuer").and_then(Value::as_bool).unwrap_or(false);
+    let debut = std::time::Instant::now();
+    let mut resultats = Vec::with_capacity(etapes.len());
+    for (i, (action, p)) in etapes.iter().enumerate() {
+        if debut.elapsed() >= DUREE_MAX_ETAPES {
+            resultats.push(json!({"action": action, "ok": false, "erreur": "durée maximale des étapes dépassée", "ms": 0}));
+            break;
+        }
+        // Un chargement lancé par l'étape d'avant se termine avant d'agir sur la page.
+        if i > 0 && action != "ouvrir" {
+            if let Ok(cle) = super::cle_existante(fenetre, onglet_vise(p)) {
+                super::attendre_chargement_apres(&cle, Duration::from_secs(10), Duration::ZERO).await;
+            }
+        }
+        let t = std::time::Instant::now();
+        let reponse = traiter_action(app, fenetre, action, p.clone()).await;
+        let ms = t.elapsed().as_millis() as u64;
+        match reponse {
+            Ok(resultat) => resultats.push(json!({"action": action, "ok": true, "resultat": resultat, "ms": ms})),
+            Err(erreur) => {
+                resultats.push(json!({"action": action, "ok": false, "erreur": erreur, "ms": ms}));
+                if !continuer {
+                    break;
+                }
+            }
+        }
+    }
+    let mut sortie = json!({"etapes": resultats, "total": etapes.len()});
+    if let Some(options) = params.get("lire").filter(|o| o.is_object()) {
+        let mut lecture = json!({"options": options});
+        if let Some(o) = onglet_vise(params) {
+            lecture["onglet"] = json!(o);
+        }
+        if let Ok(cle) = super::cle_existante(fenetre, onglet_vise(params)) {
+            super::attendre_chargement_apres(&cle, Duration::from_secs(10), Duration::ZERO).await;
+        }
+        match traiter_action(app, fenetre, "lire", lecture).await {
+            Ok(page) => sortie["page"] = page,
+            Err(erreur) => sortie["erreur_lecture"] = json!(erreur),
+        }
+    }
+    sortie["ms"] = json!(debut.elapsed().as_millis() as u64);
+    Ok(sortie)
+}
+
+/// Délai d'attente d'`attendre` (secondes, 0 à 120 ; 10 par défaut).
+pub(crate) fn duree_attente(params: &Value) -> Duration {
+    let secondes = params.get("timeout").and_then(Value::as_f64).filter(|s| s.is_finite()).unwrap_or(10.0);
+    Duration::from_secs_f64(secondes.clamp(0.0, 120.0))
+}
+
+/// Une action sur le navigateur de la fenêtre `fenetre`.
+async fn traiter_action(app: &AppHandle, fenetre: &str, methode: &str, params: Value) -> Result<Value, String> {
+    let fenetre = fenetre.to_string();
     match methode {
         "onglets" => Ok(onglets_pour_agent(&fenetre)),
         "nouvel_onglet" => {
@@ -266,7 +380,7 @@ async fn traiter(app: &AppHandle, methode: &str, espace: &str, params: Value) ->
             let id = super::nouvel_onglet(app, &fenetre, url, true).await?;
             let cle = etat::cle(&fenetre, &id);
             if url.is_some_and(|u| !u.trim().is_empty()) {
-                super::attendre_chargement(&cle, Duration::from_secs(25)).await;
+                super::attendre_chargement_apres(&cle, Duration::from_secs(25), super::GRACE_ADRESSE).await;
             }
             Ok(avec_page(json!({"ok": true}), &cle))
         }
@@ -289,7 +403,7 @@ async fn traiter(app: &AppHandle, methode: &str, espace: &str, params: Value) ->
             etat::diffuser(app, &fenetre);
             super::demander_onglet(app, &fenetre);
             super::aller(app, &cle, &url).await?;
-            super::attendre_chargement(&cle, Duration::from_secs(25)).await;
+            super::attendre_chargement_apres(&cle, Duration::from_secs(25), super::GRACE_ADRESSE).await;
             Ok(avec_page(json!({"ok": true}), &cle))
         }
         "etat" => serde_json::to_value(etat::lire(&super::cle_existante(&fenetre, onglet_vise(&params))?)).map_err(texte),
@@ -334,6 +448,27 @@ async fn traiter(app: &AppHandle, methode: &str, espace: &str, params: Value) ->
         "trouver" => {
             let cle = super::cle_existante(&fenetre, onglet_vise(&params))?;
             dans_la_page(app, &cle, "trouver", vec![json!(chaine(&params, "cible")?)]).await
+        }
+        "attendre" => {
+            // Attente dans l'appli (un seul appel) : la cible est cherchée toutes les 100 ms.
+            let cle = super::cle_existante(&fenetre, onglet_vise(&params))?;
+            let cible = chaine(&params, "cible")?.to_string();
+            let (delai, debut) = (duree_attente(&params), std::time::Instant::now());
+            loop {
+                if !etat::lire(&cle).ouvert {
+                    return Err(PAS_OUVERT.into());
+                }
+                // Page en cours de chargement : on réessaie au tour suivant.
+                if let Ok(v) = dans_la_page(app, &cle, "trouver", vec![json!(cible)]).await {
+                    if v.get("trouve").and_then(Value::as_bool) == Some(true) {
+                        return Ok(avec_page(json!({"trouve": true, "par": v.get("par")}), &cle));
+                    }
+                }
+                if debut.elapsed() >= delai {
+                    return Ok(avec_page(json!({"trouve": false}), &cle));
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
         }
         "capture" => {
             let chemin = PathBuf::from(chaine(&params, "chemin")?);
@@ -437,7 +572,7 @@ mod tests {
         assert_eq!(onglet_vise(&json!({"onglet": " o2 "})), Some("o2"));
         assert_eq!(onglet_vise(&json!({"onglet": ""})), None);
         assert_eq!(onglet_vise(&json!({})), None);
-        assert_eq!(delai_pour("nouvel_onglet"), Duration::from_secs(45));
+        assert_eq!(delai_pour("nouvel_onglet", &json!({})), Duration::from_secs(45));
     }
 
     #[test]
@@ -457,6 +592,37 @@ mod tests {
         assert_eq!(super::super::cle_onglet(f, Some(&b)).unwrap(), etat::cle(f, &b));
         assert!(super::super::cle_onglet(f, Some("o404")).unwrap_err().contains("navigateur.onglets()"));
         etat::oublier_fenetre(f);
+    }
+
+    #[test]
+    fn etapes_preparees() {
+        let p = json!({"onglet": "o2", "etapes": [
+            {"action": "ouvrir", "url": "https://exemple.fr"},
+            {"action": " remplir ", "ref": "#nom", "texte": "Dupont"},
+            {"action": "cliquer", "ref": "Envoyer", "onglet": "o3"},
+        ]});
+        let e = preparer_etapes(&p).unwrap();
+        assert_eq!(e[0], ("ouvrir".to_string(), json!({"url": "https://exemple.fr", "onglet": "o2"})));
+        assert_eq!(e[1], ("remplir".to_string(), json!({"ref": "#nom", "texte": "Dupont", "onglet": "o2"})));
+        assert_eq!(e[2].1, json!({"ref": "Envoyer", "onglet": "o3"}), "l'onglet d'une étape passe avant le commun");
+        assert_eq!(preparer_etapes(&json!({"etapes": [{"action": "lire"}]})).unwrap()[0].1, json!({}));
+        assert!(preparer_etapes(&json!({})).unwrap_err().contains("etapes"));
+        assert!(preparer_etapes(&json!({"etapes": []})).unwrap_err().contains("aucune"));
+        let inconnue = preparer_etapes(&json!({"etapes": [{"action": "lire"}, {"action": "capture"}]})).unwrap_err();
+        assert!(inconnue.starts_with("étape 2 : action inconnue « capture »"), "{inconnue}");
+        let trop: Vec<Value> = (0..=MAX_ETAPES).map(|_| json!({"action": "lire"})).collect();
+        assert!(preparer_etapes(&json!({"etapes": trop})).unwrap_err().contains("trop d'étapes"));
+    }
+
+    #[test]
+    fn delais_d_attente() {
+        assert_eq!(duree_attente(&json!({})), Duration::from_secs(10));
+        assert_eq!(duree_attente(&json!({"timeout": 2.5})), Duration::from_millis(2500));
+        assert_eq!(duree_attente(&json!({"timeout": -3})), Duration::ZERO);
+        assert_eq!(duree_attente(&json!({"timeout": 9999})), Duration::from_secs(120));
+        assert_eq!(delai_pour("attendre", &json!({"timeout": 30})), Duration::from_secs(50));
+        assert!(delai_pour("etapes", &json!({})) > DUREE_MAX_ETAPES);
+        assert_eq!(delai_pour("lire", &json!({})), Duration::from_secs(25));
     }
 
     #[test]
