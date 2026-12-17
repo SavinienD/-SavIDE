@@ -1,4 +1,4 @@
-"""navigateur — piloter le navigateur intégré de l'IDE et ses onglets (l'utilisateur voit tout bouger).
+"""navigateur — piloter le navigateur intégré de l'IDE et ses onglets (l'utilisateur voit tout bouger) ; etapes([...]) enchaîne plusieurs actions en un appel.
 
 ``ouvrir(url)`` charge l'adresse dans l'onglet actif du Navigateur et attend la fin du chargement ;
 ``lire()`` rend la page en texte compact, avec les éléments interactifs numérotés
@@ -9,6 +9,20 @@ texte ou un sélecteur CSS ; ``capture("page.png", voir=True)`` enregistre l'ima
 partie visible (Windows et Linux) et peut la joindre au résultat. Les références ``eN``
 viennent de la dernière lecture : relisez la page après un changement d'adresse.
 
+Cibles : une référence ``eN`` de la dernière lecture, un sélecteur CSS (``"#nom"``,
+``"input[name=q]"``) ou le nom visible d'un élément (``"Envoyer"`` : égal, puis contenu ; sans casse).
+
+Plusieurs actions en un seul appel (le plus rapide, comme ``run_steps`` de cua) :
+``etapes([("ouvrir", url), ("remplir", "#nom", "Dupont"), ("cliquer", "Envoyer"),
+("attendre", "Merci")])`` les fait dans l'appli, s'arrête à la première erreur et rend une
+ligne par étape puis la page lue à la fin (``lire=False`` pour s'en passer). Actions :
+ouvrir(url), cliquer(cible), remplir(cible, texte), touche(nom), attendre(cible, timeout),
+trouver(cible), lire(selecteur) ; une étape peut aussi être un dict ``{"action": …}``.
+
+Pour une page web, préférez ce module à ``cua`` : le navigateur intégré appartient à l'appli
+(aucune autorisation à donner, aucun profil de l'utilisateur, aucun port ouvert) et chaque
+dossier a le sien.
+
 Onglets : ``onglets()`` les liste (id, titre, adresse, actif) ; ``nouvel_onglet(url)``,
 ``changer_onglet("o2")`` et ``fermer_onglet("o2")`` les gèrent à l'écran. Les fonctions de page
 visent l'onglet actif, ou ``onglet="o2"`` pour en lire ou piloter un autre sans l'afficher.
@@ -18,6 +32,7 @@ from __future__ import annotations
 
 import difflib
 import os
+import re
 import time
 from typing import Any, Optional
 
@@ -30,6 +45,7 @@ __all__ = [
     "remplir",
     "touche",
     "attendre",
+    "etapes",
     "capture",
     "onglets",
     "nouvel_onglet",
@@ -67,8 +83,11 @@ def _entete(page: dict) -> str:
 
 
 def _ref(ref: Any) -> str:
-    valeur = str(ref).strip().strip("[]")
-    return valeur if valeur.startswith("e") else f"e{valeur}"
+    """Référence ``eN`` (``3``, ``"[e3]"`` → ``"e3"``) ; sinon la cible telle quelle
+    (sélecteur CSS ou nom visible de l'élément)."""
+    valeur = str(ref).strip()
+    trouve = re.fullmatch(r"\[?e?(\d+)\]?", valeur)
+    return f"e{trouve.group(1)}" if trouve else valeur
 
 
 def _apres(action: str, reponse: dict) -> str:
@@ -174,7 +193,16 @@ def touche(nom: str, onglet: Optional[str] = None) -> str:
 
 def attendre(texte_ou_selecteur: str, timeout: float = 10, onglet: Optional[str] = None) -> bool:
     """Attend qu'un texte (ou un sélecteur CSS) soit dans la page, ``timeout`` secondes au plus ; rend True ou False."""
-    fin = time.monotonic() + max(0.0, float(timeout))
+    delai = min(max(0.0, float(timeout)), 120.0)
+    try:
+        # Attente faite dans l'appli : un seul appel.
+        params = _vise({"cible": str(texte_ou_selecteur), "timeout": delai}, onglet)
+        return bool(_appel("attendre", params, timeout=delai + 30).get("trouve"))
+    except bridge.HostError as erreur:
+        if "méthode inconnue" not in str(erreur):
+            raise
+    # Appli plus ancienne : la cible est cherchée depuis le noyau.
+    fin = time.monotonic() + delai
     while True:
         try:
             if _appel("trouver", _vise({"cible": str(texte_ou_selecteur)}, onglet), timeout=30).get("trouve"):
@@ -200,3 +228,122 @@ def capture(chemin: str = "capture-navigateur.png", voir: bool = False, onglet: 
 
         images.read(ecrit)
     return ecrit
+
+
+# Paramètres positionnels de chaque action d'``etapes`` (dans l'ordre).
+_ETAPES: dict[str, tuple[str, ...]] = {
+    "ouvrir": ("url",),
+    "cliquer": ("ref",),
+    "remplir": ("ref", "texte"),
+    "touche": ("nom",),
+    "attendre": ("cible", "timeout"),
+    "trouver": ("cible",),
+    "lire": ("selecteur",),
+}
+_ALIAS = {"clic": "cliquer", "aller": "ouvrir", "taper": "remplir", "saisir": "remplir", "lecture": "lire"}
+
+
+def _etape(etape: Any) -> dict:
+    """Une étape (tuple, liste, dict ou nom seul) → ``{"action": …, paramètres}`` pour l'appli."""
+    if isinstance(etape, dict):
+        brut = dict(etape)
+        action = str(brut.pop("action", "")).strip().lower()
+        args: list = []
+    elif isinstance(etape, (list, tuple)) and etape:
+        action, args, brut = str(etape[0]).strip().lower(), list(etape[1:]), {}
+    elif isinstance(etape, str) and etape.strip():
+        action, args, brut = etape.strip().lower(), [], {}
+    else:
+        raise ValueError(f"étape illisible : {etape!r}")
+    action = _ALIAS.get(action, action)
+    noms = _ETAPES.get(action)
+    if noms is None:
+        raise ValueError(f"action inconnue « {action} » (permises : {', '.join(_ETAPES)})")
+    if len(args) > len(noms):
+        raise ValueError(f"trop d'arguments pour {action} : {', '.join(noms)} attendus")
+    brut.update(zip(noms, args))
+    sortie: dict[str, Any] = {"action": action}
+    if action == "lire":
+        options: dict[str, Any] = {"max_elements": int(brut.pop("max_elements", 150))}
+        if brut.get("selecteur"):
+            options["selecteur"] = str(brut.pop("selecteur"))
+        brut.pop("selecteur", None)
+        sortie["options"] = options
+    for cle, valeur in brut.items():
+        if cle == "ref":
+            valeur = _ref(valeur)
+        elif cle == "timeout":
+            valeur = min(max(0.0, float(valeur)), 120.0)
+        elif valeur is not None:
+            valeur = str(valeur)
+        sortie[cle] = valeur
+    for requis in ("url", "ref", "nom", "cible"):
+        if requis in noms and not str(sortie.get(requis) or "").strip():
+            raise ValueError(f"{action} : « {requis} » manquant")
+    if action == "remplir":
+        sortie.setdefault("texte", "")
+    return sortie
+
+
+def _resume_etape(numero: int, etape: dict) -> str:
+    action = str(etape.get("action") or "?")
+    ms = etape.get("ms")
+    duree = f" ({ms} ms)" if isinstance(ms, (int, float)) else ""
+    if not etape.get("ok"):
+        return f"{numero}. {action} · ERREUR : {etape.get('erreur') or 'échec'}{duree}"
+    r = etape.get("resultat") if isinstance(etape.get("resultat"), dict) else {}
+    if action in ("ouvrir",):
+        texte = _entete(r) + (" (chargement encore en cours)" if r.get("chargement") else "")
+    elif action == "cliquer":
+        texte = _apres(f"Clic : {r.get('element') or ''}".rstrip(" :"), r)
+    elif action == "remplir":
+        texte = f"Rempli : {r.get('element') or ''}".rstrip(" :")
+    elif action == "touche":
+        texte = _apres("Touche", r)
+    elif action in ("attendre", "trouver"):
+        texte = "trouvé" if r.get("trouve") else "pas trouvé"
+    elif action == "lire":
+        lignes = [str(ligne) for ligne in r.get("lignes") or []]
+        texte = "\n".join([_entete(r)] + (lignes or ["(page vide)"]))
+    else:
+        texte = "ok"
+    return f"{numero}. {action} · {texte}{duree}"
+
+
+def etapes(liste: list, lire: bool = True, continuer: bool = False, onglet: Optional[str] = None, max_elements: int = 150) -> str:
+    """Fait plusieurs actions en UN appel, dans l'appli (rapide) ; rend une ligne par étape, puis la page.
+
+    Étapes : ``("ouvrir", url)``, ``("remplir", cible, texte)``, ``("cliquer", cible)``,
+    ``("touche", "Entrée")``, ``("attendre", "Merci", 10)``, ``("trouver", cible)``,
+    ``("lire",)`` ou ``("lire", "main")`` ; ou un dict ``{"action": "remplir", "ref": …, "texte": …}``.
+    Cible : ``eN``, sélecteur CSS ou nom visible. S'arrête à la première erreur
+    (``continuer=True`` : fait la suite quand même). ``lire=True`` : la page est lue à la fin.
+    """
+    if isinstance(liste, (str, dict)) or not isinstance(liste, (list, tuple)):
+        raise TypeError("etapes attend une liste d'étapes, par ex. [(\"ouvrir\", url), (\"cliquer\", \"Envoyer\")]")
+    preparees = [_etape(e) for e in liste]
+    params: dict[str, Any] = {"etapes": preparees, "continuer": bool(continuer)}
+    if lire:
+        params["lire"] = {"max_elements": int(max_elements)}
+    reponse = _appel("etapes", _vise(params, onglet), timeout=300)
+    faites = [e for e in reponse.get("etapes") or [] if isinstance(e, dict)]
+    lignes = [_resume_etape(i + 1, e) for i, e in enumerate(faites)]
+    total = int(reponse.get("total") or len(preparees))
+    if len(faites) < total:
+        lignes.append(f"(arrêt : étapes {len(faites) + 1} à {total} non faites)")
+    for e in faites:
+        if e.get("action") in ("ouvrir",) and e.get("ok"):
+            _derniers.pop(str((e.get("resultat") or {}).get("onglet") or onglet or ""), None)
+    page = reponse.get("page")
+    if isinstance(page, dict):
+        cle = str(page.get("onglet") or onglet or "")
+        page_lignes = [str(ligne) for ligne in page.get("lignes") or []]
+        _derniers[cle] = {"url": page.get("url"), "lignes": page_lignes}
+        pied = ["… (page tronquée : lire(selecteur=...) pour une partie)"] if page.get("tronque") else []
+        lignes.append("")
+        lignes.extend([_entete(page)] + (page_lignes or ["(page vide)"]) + pied)
+    elif reponse.get("erreur_lecture"):
+        lignes.append(f"(page non lue : {reponse['erreur_lecture']})")
+    if isinstance(reponse.get("ms"), (int, float)):
+        lignes.insert(0, f"{len(faites)}/{total} étapes en {reponse['ms']} ms")
+    return "\n".join(lignes)
