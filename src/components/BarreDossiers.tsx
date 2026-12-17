@@ -74,7 +74,7 @@ export function BarreDossiers({ courant, onOuvrir }: Props) {
             data-epingle={d.epingle ? "true" : undefined}
             data-travail={travail ? "true" : undefined}
             aria-current={actif ? "true" : undefined}
-            aria-label={`Dossier ${n} : ${nom}`}
+            aria-label={`Dossier ${n} : ${nom}`}
             title={travail ? `${base}\n${texteEnCours(c)}` : base}
             onClick={() => {
               if (!actif) onOuvrir(d.path);
