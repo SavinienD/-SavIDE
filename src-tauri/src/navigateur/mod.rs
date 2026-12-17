@@ -108,16 +108,27 @@ pub(crate) async fn attendre_pret(cle: &str, delai: Duration) -> Result<(), Stri
     }
 }
 
+/// Temps laissé à une navigation pour commencer après un clic ou une touche.
+pub(crate) const GRACE_ACTION: Duration = Duration::from_millis(80);
+/// Après `aller` (l'adresse est déjà marquée en chargement) : court, pour l'ancienne page.
+pub(crate) const GRACE_ADRESSE: Duration = Duration::from_millis(40);
+
 /// Attend la fin du chargement en cours (après une navigation), au plus `delai`.
 pub(crate) async fn attendre_chargement(cle: &str, delai: Duration) {
+    attendre_chargement_apres(cle, delai, GRACE_ACTION).await
+}
+
+/// Attend la fin du chargement : la page est prête, rien ne charge, et `grace` est passé
+/// (une navigation lancée par la page a le temps de commencer). Relevé toutes les 25 ms.
+pub(crate) async fn attendre_chargement_apres(cle: &str, delai: Duration, grace: Duration) {
     let debut = Instant::now();
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    while debut.elapsed() < delai {
+    loop {
         let e = etat::lire(cle);
-        if !e.ouvert || (e.pret && !e.chargement) {
+        let fini = !e.ouvert || (e.pret && !e.chargement);
+        if (fini && debut.elapsed() >= grace) || debut.elapsed() >= delai {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
