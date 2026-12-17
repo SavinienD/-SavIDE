@@ -12,6 +12,15 @@
 // - le modèle par défaut est calculé : le plus récent, puis le mieux classé par le fournisseur.
 // Relu au démarrage, une fois par jour, à la connexion d'un fournisseur et par « Actualiser ».
 // Hors ligne : dernière liste gardée ; jamais lue : petite liste de repli de l'interface (MODELS).
+// Nouveaux modèles visibles sans nouvelle version de l'appli :
+// - liste des comptes relue à CHAQUE démarrage et à chaque connexion (lecture forcée), deux
+//   minutes après une panne réseau (PC qui sort de veille), « Actualiser » relit aussi models.dev ;
+// - ChatGPT : `client_version` = dernière version publiée de Codex CLI (npm, lue avec models.dev),
+//   sinon le serveur cache les modèles qui demandent un client plus récent (GPT-6.3 Astra) ;
+// - liste du compte jamais lue (compte à reconnecter, hors ligne) : les modèles récents de
+//   models.dev (Claude, ChatGPT) plutôt que la liste de repli écrite en dur ;
+// - modèle annoncé par le compte mais inconnu : proposé (nom lisible, réflexion par défaut) ; le
+//   défaut reste le premier du classement du fournisseur quand il en donne un (ChatGPT).
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -25,6 +34,12 @@ const FICHIER: &str = "catalogue-modeles.json";
 const JOUR_MS: i64 = 86_400_000;
 /// Après une erreur (hors ligne, jeton expiré), nouvel essai au plus tôt une heure après.
 const HEURE_MS: i64 = 3_600_000;
+/// Après une panne réseau (PC qui sort de veille, Wi-Fi pas encore là) : deux minutes.
+const RESEAU_MS: i64 = 120_000;
+/// Lectures forcées rapprochées (démarrage de plusieurs fenêtres, connexion) : une seule.
+const REBOND_MS: i64 = 30_000;
+/// « Actualiser » relit aussi models.dev et la version de Codex, au plus toutes les dix minutes.
+const DETAILS_MS: i64 = 600_000;
 const MODELS_DEV: &str = "https://models.dev/api.json";
 /// Un modèle sorti plus de six mois avant le plus récent du même fournisseur est caché.
 const AGE_MAX_JOURS: i64 = 183;
@@ -94,27 +109,46 @@ pub(crate) struct Catalogue {
     pub meta_at_ms: Option<i64>,
     #[serde(default)]
     pub metadonnees: BTreeMap<String, Vec<Meta>>,
+    /// Dernière version publiée de Codex CLI (lue avec models.dev) : `client_version` de ChatGPT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_version: Option<String>,
     /// Calculé à chaque réponse (jamais écrit) : liste finale par fournisseur.
     #[serde(default, skip_deserializing, skip_serializing_if = "BTreeMap::is_empty")]
     pub modeles: BTreeMap<String, Vec<ModeleCatalogue>>,
 }
 
 /// Faut-il relire l'API ? Jamais lu, plus d'un jour, horloge revenue en arrière, un fournisseur
-/// connecté absent du catalogue, ou une erreur de plus d'une heure.
+/// connecté absent du catalogue, une panne réseau de plus de deux minutes, une autre erreur de plus
+/// d'une heure, ou lecture forcée (démarrage, connexion, « Actualiser ») : pas deux fois en trente
+/// secondes, sauf après une erreur (compte reconnecté).
 pub(crate) fn a_relire(catalogue: &Catalogue, connectes: &[&str], maintenant: i64, forcer: bool) -> bool {
     let Some(lu) = catalogue.fetched_at_ms else { return true };
     let age = maintenant - lu;
-    forcer
+    (forcer && (age >= REBOND_MS || !catalogue.erreurs.is_empty()))
         || age >= JOUR_MS
         || age < 0
         || connectes.iter().any(|f| !catalogue.fournisseurs.contains_key(*f) && !catalogue.erreurs.contains_key(*f))
+        || (catalogue.erreurs.values().any(|e| erreur_reseau(e)) && age >= RESEAU_MS)
         || (!catalogue.erreurs.is_empty() && age >= HEURE_MS)
 }
 
-fn meta_a_relire(catalogue: &Catalogue, maintenant: i64, forcer: bool) -> bool {
+/// Panne réseau (rien n'a répondu) plutôt que refus du fournisseur (compte, droits).
+pub(crate) fn erreur_reseau(erreur: &str) -> bool {
+    let e = erreur.to_ascii_lowercase();
+    ["error sending request", "timed out", "timeout", "dns error", "connection refused", "connection reset", "connect error"]
+        .iter()
+        .any(|m| e.contains(m))
+}
+
+/// models.dev et la version de Codex : une fois par jour ; « Actualiser » (`details`) au plus
+/// toutes les dix minutes.
+fn meta_a_relire(catalogue: &Catalogue, maintenant: i64, details: bool) -> bool {
     match catalogue.meta_at_ms {
         None => true,
-        Some(lu) => forcer || maintenant - lu >= JOUR_MS || maintenant < lu || catalogue.metadonnees.is_empty(),
+        Some(lu) => {
+            let age = maintenant - lu;
+            age >= JOUR_MS || age < 0 || catalogue.metadonnees.is_empty() || (details && age >= DETAILS_MS)
+        }
     }
 }
 
@@ -129,6 +163,7 @@ pub(crate) fn fusionner(
         fetched_at_ms: Some(maintenant),
         meta_at_ms: ancien.meta_at_ms,
         metadonnees: ancien.metadonnees.clone(),
+        codex_version: ancien.codex_version.clone(),
         ..Catalogue::default()
     };
     for (fournisseur, resultat) in resultats {
@@ -345,6 +380,7 @@ fn libelle(fournisseur: &str, c: &Candidat) -> String {
     if let Some(nom) = nom {
         return match fournisseur {
             "anthropic" => nom.trim_start_matches("Claude ").to_string(),
+            "openai" => nom_chatgpt(&nom),
             _ => nom,
         };
     }
@@ -366,6 +402,18 @@ fn libelle(fournisseur: &str, c: &Candidat) -> String {
         return format!("GPT-{v} {}", suite.join(" ")).trim().to_string();
     }
     id.to_string()
+}
+
+/// Nom tel que le compte ChatGPT l'annonce (`GPT-6.3-Astra`) → `GPT-6.3 Astra`, comme models.dev.
+fn nom_chatgpt(nom: &str) -> String {
+    let Some(reste) = nom.strip_prefix("GPT-") else { return nom.to_string() };
+    let fin_version = reste.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(reste.len());
+    match reste[fin_version..].strip_prefix('-') {
+        Some(suite) if fin_version > 0 && suite.starts_with(|c: char| c.is_alphabetic()) => {
+            format!("GPT-{} {}", &reste[..fin_version], suite.replace('-', " "))
+        }
+        _ => nom.to_string(),
+    }
 }
 
 /// Liste finale d'un fournisseur : modèles de chat disponibles pour le compte, anciens masqués,
@@ -426,10 +474,17 @@ pub(crate) fn construire(fournisseur: &str, liste: &[ModeleListe], metas: &[Meta
         visibles.push(tous[0]);
     }
     // Défaut : le plus récent, puis le mieux classé par le fournisseur, puis l'identifiant le plus court.
-    let defaut = visibles.iter().copied().min_by(|a, b| {
-        let (x, y) = (&candidats[*a], &candidats[*b]);
-        plus_recent(x, y).then(x.rang.cmp(&y.rang)).then(x.liste.id.len().cmp(&y.liste.id.len()))
-    });
+    // Le fournisseur classe lui-même ses modèles (ChatGPT : `priority`) : son
+    // premier. Un modèle nouveau et encore inconnu (sans date) ne devient pas le défaut par son numéro.
+    let classes: Vec<usize> = visibles.iter().copied().filter(|i| candidats[*i].liste.rank.is_some()).collect();
+    let defaut = if classes.is_empty() {
+        visibles.iter().copied().min_by(|a, b| {
+            let (x, y) = (&candidats[*a], &candidats[*b]);
+            plus_recent(x, y).then(x.rang.cmp(&y.rang)).then(x.liste.id.len().cmp(&y.liste.id.len()))
+        })
+    } else {
+        classes.into_iter().min_by_key(|i| (candidats[*i].rang, candidats[*i].liste.id.len()))
+    };
     visibles.sort_by_key(|i| (Some(*i) != defaut, candidats[*i].rang));
     let caches = (0..candidats.len()).filter(|i| !visibles.contains(i));
     visibles
@@ -461,12 +516,46 @@ pub(crate) fn construire(fournisseur: &str, liste: &[ModeleListe], metas: &[Meta
 /// Listes finales de tous les fournisseurs lus.
 pub(crate) fn calculer(catalogue: &mut Catalogue) {
     let vide = Vec::new();
-    catalogue.modeles = catalogue
+    let mut modeles: BTreeMap<String, Vec<ModeleCatalogue>> = catalogue
         .fournisseurs
         .iter()
         .map(|(f, liste)| (f.clone(), construire(f, liste, catalogue.metadonnees.get(f).unwrap_or(&vide))))
         .filter(|(_, l)| !l.is_empty())
         .collect();
+    // Fournisseur connecté dont la liste n'a jamais pu être lue (compte à
+    // reconnecter, hors ligne au premier lancement) : modèles récents d'après models.dev.
+    for f in catalogue.erreurs.keys() {
+        if catalogue.fournisseurs.contains_key(f) {
+            continue;
+        }
+        let metas = catalogue.metadonnees.get(f).unwrap_or(&vide);
+        let liste = repli_models_dev(f, metas);
+        let calcule = construire(f, &liste, metas);
+        if !calcule.is_empty() {
+            modeles.insert(f.clone(), calcule);
+        }
+    }
+    catalogue.modeles = modeles;
+}
+
+/// Modèles de models.dev proposables sans la liste du compte : Claude et ChatGPT seulement (mêmes
+/// identifiants que leur API ; Google et Kimi en ont d'autres), récents, ni obsolètes ni réservés à
+/// l'API (pro, mini, nano, oss, codex). Les règles habituelles masquent ensuite les anciens.
+pub(crate) fn repli_models_dev(fournisseur: &str, metas: &[Meta]) -> Vec<ModeleListe> {
+    if !matches!(fournisseur, "anthropic" | "openai") {
+        return Vec::new();
+    }
+    let api_seulement = ["pro", "mini", "nano", "oss", "codex", "latest", "chat", "deep", "research", "preview"];
+    let mut liste: Vec<&Meta> = metas
+        .iter()
+        .filter(|m| !m.obsolete && m.date.is_some() && m.efforts.is_some() && modele_de_chat(fournisseur, &m.id))
+        .filter(|m| fournisseur != "openai" || !m.id.split('-').any(|s| api_seulement.contains(&s)))
+        .collect();
+    liste.sort_by(|a, b| b.date.cmp(&a.date).then(a.id.cmp(&b.id)));
+    liste
+        .into_iter()
+        .map(|m| ModeleListe { label: m.nom.clone(), created: m.date.clone(), ..ModeleListe::new(m.id.clone()) })
+        .collect()
 }
 
 /// Modèle par défaut d'un fournisseur d'après le dernier catalogue gardé (au démarrage).
@@ -549,6 +638,21 @@ async fn lire_models_dev() -> Result<BTreeMap<String, Vec<Meta>>, String> {
     Ok(metas)
 }
 
+/// Dernière version publiée de Codex CLI (registre npm public, sans compte).
+async fn lire_version_codex() -> Result<String, String> {
+    let http = reqwest::Client::builder()
+        .user_agent("axecode")
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let reponse = http.get(axecode_openai::models_list::CODEX_LATEST_URL).send().await.map_err(|e| e.to_string())?;
+    if !reponse.status().is_success() {
+        return Err(format!("npm HTTP {}", reponse.status()));
+    }
+    let corps: Value = reponse.json().await.map_err(|e| e.to_string())?;
+    axecode_openai::models_list::parse_codex_latest(&corps).ok_or_else(|| "version de Codex absente".to_string())
+}
+
 static EN_COURS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn liste_google() -> Option<Result<Vec<ModeleListe>, String>> {
@@ -561,12 +665,15 @@ async fn liste_kimi() -> Option<Result<Vec<ModeleListe>, String>> {
     Some(provider.available_models().await.map_err(|e| e.to_string()))
 }
 
-/// Catalogue des fournisseurs intégrés connectés ; relu sur l'API au plus une fois par jour
-/// (ou `forcer` : bouton « Actualiser »). Jamais d'erreur : au pire, le catalogue gardé.
+/// Catalogue des fournisseurs intégrés connectés. `forcer` : relire les listes des comptes (démarrage,
+/// connexion d'un compte, « Actualiser ») ; `details` : « Actualiser », relire aussi models.dev et la
+/// version de Codex. Sans eux, relu au plus une fois par jour (voir `a_relire`). Jamais d'erreur : au
+/// pire, le catalogue gardé.
 #[tauri::command]
-pub(crate) async fn catalogue_modeles(forcer: Option<bool>) -> Result<Catalogue, String> {
+pub(crate) async fn catalogue_modeles(forcer: Option<bool>, details: Option<bool>) -> Result<Catalogue, String> {
     let _verrou = EN_COURS.lock().await;
-    let forcer = forcer.unwrap_or(false);
+    let details = details.unwrap_or(false);
+    let forcer = forcer.unwrap_or(false) || details;
     let mut catalogue = lire();
     let anthropic = credential_anthropic();
     let openai = credential_openai();
@@ -578,6 +685,25 @@ pub(crate) async fn catalogue_modeles(forcer: Option<bool>) -> Result<Catalogue,
         .collect();
     let maintenant = maintenant_ms();
     let mut change = false;
+    // Détails d'abord : la version de Codex lue sert à la liste ChatGPT juste après.
+    if meta_a_relire(&catalogue, maintenant, details) {
+        match lire_models_dev().await {
+            Ok(metas) => {
+                catalogue.metadonnees = metas;
+                catalogue.meta_at_ms = Some(maintenant);
+            }
+            Err(e) => {
+                tracing::warn!(erreur = %e, "models.dev illisible : détails gardés");
+                // Nouvel essai dans une heure, pas à chaque appel.
+                catalogue.meta_at_ms = Some(maintenant - JOUR_MS + HEURE_MS);
+            }
+        }
+        match lire_version_codex().await {
+            Ok(version) => catalogue.codex_version = Some(version),
+            Err(e) => tracing::warn!(erreur = %e, "version de Codex illisible : version gardée"),
+        }
+        change = true;
+    }
     if a_relire(&catalogue, &connectes, maintenant, forcer) {
         let mut resultats = Vec::new();
         if let Some(credential) = anthropic {
@@ -585,7 +711,8 @@ pub(crate) async fn catalogue_modeles(forcer: Option<bool>) -> Result<Catalogue,
             resultats.push(("anthropic", r));
         }
         if let Some(credential) = openai {
-            let r = axecode_openai::models_list::list_models(&credential).await.map_err(|e| e.to_string());
+            let version = catalogue.codex_version.as_deref();
+            let r = axecode_openai::models_list::list_models_for(&credential, version).await.map_err(|e| e.to_string());
             resultats.push(("openai", r));
         }
         if let Some(r) = liste_google().await {
@@ -600,20 +727,6 @@ pub(crate) async fn catalogue_modeles(forcer: Option<bool>) -> Result<Catalogue,
             }
         }
         catalogue = fusionner(&catalogue, resultats, maintenant);
-        change = true;
-    }
-    if meta_a_relire(&catalogue, maintenant, forcer) {
-        match lire_models_dev().await {
-            Ok(metas) => {
-                catalogue.metadonnees = metas;
-                catalogue.meta_at_ms = Some(maintenant);
-            }
-            Err(e) => {
-                tracing::warn!(erreur = %e, "models.dev illisible : détails gardés");
-                // Nouvel essai dans une heure, pas à chaque appel.
-                catalogue.meta_at_ms = Some(maintenant - JOUR_MS + HEURE_MS);
-            }
-        }
         change = true;
     }
     if change {
@@ -664,7 +777,7 @@ mod tests {
         lu.fournisseurs.insert("anthropic".into(), vec![m("claude-opus-6")]);
         assert!(!a_relire(&lu, &["anthropic"], 1_000 + JOUR_MS - 1, false), "moins d'un jour");
         assert!(a_relire(&lu, &["anthropic"], 1_000 + JOUR_MS, false), "un jour");
-        assert!(a_relire(&lu, &["anthropic"], 1_000, true), "forcé");
+        assert!(a_relire(&lu, &["anthropic"], 1_000 + REBOND_MS, true), "forcé");
         assert!(a_relire(&lu, &["anthropic", "google"], 2_000, false), "Google connecté depuis");
         assert!(a_relire(&lu, &["anthropic"], 500, false), "horloge en arrière");
     }
@@ -853,5 +966,151 @@ mod tests {
         assert_eq!(haiku.fenetre, Some(1_000_000));
         assert!(metas["openai"][0].obsolete);
         assert_eq!(metas["google"][0].efforts, None);
+    }
+
+    // Liste relue à chaque démarrage, à chaque connexion et par « Actualiser ».
+    #[test]
+    fn lecture_forcee_demarrage_connexion_actualiser() {
+        let mut lu = Catalogue { fetched_at_ms: Some(1_000), meta_at_ms: Some(1_000), ..Catalogue::default() };
+        lu.fournisseurs.insert("openai".into(), vec![m("gpt-6.2-sol")]);
+        lu.metadonnees.insert("openai".into(), metas_openai());
+        assert!(a_relire(&lu, &["openai"], 1_000 + REBOND_MS, true), "démarrage : relu même lu il y a une minute");
+        assert!(!a_relire(&lu, &["openai"], 1_000 + REBOND_MS - 1, true), "deux fenêtres au démarrage : une seule lecture");
+        assert!(!a_relire(&lu, &["openai"], 1_000 + HEURE_MS, false), "sans forcer : une fois par jour");
+        // Compte reconnecté juste après un refus : relu tout de suite.
+        lu.erreurs.insert("openai".into(), "auth error: openai oauth refresh failed with 401 Unauthorized".into());
+        assert!(a_relire(&lu, &["openai"], 1_001, true));
+        // « Actualiser » relit aussi models.dev (au plus toutes les dix minutes), le démarrage non.
+        assert!(!meta_a_relire(&lu, 1_000 + DETAILS_MS, false));
+        assert!(meta_a_relire(&lu, 1_000 + DETAILS_MS, true));
+        assert!(!meta_a_relire(&lu, 1_000 + DETAILS_MS - 1, true));
+        assert!(meta_a_relire(&lu, 1_000 + JOUR_MS, false));
+    }
+
+    #[test]
+    fn panne_reseau_au_reveil_nouvel_essai_deux_minutes_apres() {
+        // Constaté le 17/12/2026 : appli lancée à la sortie de veille, tous les fournisseurs en
+        // « error sending request » ; l'essai suivant n'avait lieu qu'une heure après.
+        let mut lu = Catalogue { fetched_at_ms: Some(0), ..Catalogue::default() };
+        lu.erreurs.insert(
+            "openai".into(),
+            "network error: openai oauth refresh failed: error sending request for url (https://auth.openai.com/oauth/token)".into(),
+        );
+        assert!(!a_relire(&lu, &["openai"], RESEAU_MS - 1, false));
+        assert!(a_relire(&lu, &["openai"], RESEAU_MS, false));
+        lu.erreurs.insert("openai".into(), "auth error: openai oauth refresh failed with 401 Unauthorized".into());
+        assert!(!a_relire(&lu, &["openai"], RESEAU_MS, false), "compte refusé : pas d'essais rapprochés");
+        assert!(a_relire(&lu, &["openai"], HEURE_MS, false));
+        assert!(erreur_reseau("network error: model list failed: error sending request for url (https://api.anthropic.com/v1/models)"));
+        assert!(!erreur_reseau("models HTTP 401 Unauthorized: invalid_refresh_token"));
+    }
+
+    fn metas_codex() -> Vec<Meta> {
+        let mut metas = metas_openai();
+        metas.push(meta("gpt-6.3-astra", "gpt-astra", "2026-12-11"));
+        metas.push(meta("gpt-6.1-sol", "gpt-sol", "2026-09-29"));
+        metas.push(meta("gpt-5.6-sol", "gpt-sol", "2026-07-09"));
+        metas.push(meta("gpt-5.6-luna", "gpt-luna", "2026-07-09"));
+        metas.push(meta("gpt-5.6-terra", "gpt-terra", "2026-07-09"));
+        metas
+    }
+
+    #[test]
+    fn chatgpt_sol_et_luna_visibles_avec_la_liste_reelle_du_compte() {
+        // Catalogue Codex public de décembre 2026 (slug, nom, priorité), tel que le compte l'annonce.
+        let corps = json!({"models": [
+            {"slug": "gpt-6.3-astra", "display_name": "GPT-6.3-Astra", "visibility": "list", "priority": 1},
+            {"slug": "gpt-6.2-sol", "display_name": "GPT-6.2-Sol", "visibility": "list", "priority": 2},
+            {"slug": "gpt-6.2-astra", "display_name": "GPT-6.2-Astra", "visibility": "list", "priority": 3},
+            {"slug": "gpt-6-astra", "display_name": "GPT-6-Astra", "visibility": "list", "priority": 6},
+            {"slug": "gpt-6.1-sol", "display_name": "GPT-6.1-Sol", "visibility": "list", "priority": 5},
+            {"slug": "gpt-6.1-terra", "display_name": "GPT-6.1 Terra", "visibility": "list", "priority": 4},
+            {"slug": "gpt-6-sol", "display_name": "GPT-6-Sol", "visibility": "list", "priority": 7},
+            {"slug": "gpt-6-luna", "display_name": "GPT-6-Luna", "visibility": "list", "priority": 8},
+            {"slug": "gpt-5.6-sol", "display_name": "GPT-5.6-Sol", "visibility": "list", "priority": 9},
+            {"slug": "gpt-5.6-terra", "display_name": "GPT-5.6-Terra", "visibility": "list", "priority": 10},
+            {"slug": "gpt-5.6-luna", "display_name": "GPT-5.6-Luna", "visibility": "list", "priority": 11},
+            {"slug": "gpt-daybreak-blue-latest", "display_name": "Daybreak Blue", "visibility": "hide", "priority": 12},
+            {"slug": "gpt-5.5", "display_name": "GPT-5.5", "visibility": "list", "priority": 14},
+            {"slug": "codex-auto-review", "display_name": "Codex Auto Review", "visibility": "hide", "priority": 43}
+        ]});
+        let liste = axecode_openai::models_list::parse_listed_models(&corps);
+        let l = construire("openai", &liste, &metas_codex());
+        assert_eq!(ids(&l, false), ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]);
+        assert!(l[0].defaut, "premier du classement du fournisseur");
+        let sol = l.iter().find(|x| x.id == "gpt-6.2-sol").unwrap();
+        assert_eq!(sol.label, "GPT-6.2 Sol");
+        assert!(!sol.masque);
+        assert_eq!(l.iter().find(|x| x.id == "gpt-6-luna").unwrap().label, "GPT-6 Luna");
+        // Anciennes versions dans « Anciens modèles », rien de caché par le serveur.
+        assert!(ids(&l, true).contains(&"gpt-6-sol") && ids(&l, true).contains(&"gpt-5.6-luna"));
+        assert!(!l.iter().any(|x| x.id.contains("daybreak") || x.id.contains("review")));
+    }
+
+    #[test]
+    fn modele_annonce_par_le_compte_mais_inconnu_propose() {
+        // Sorti après models.dev et après la liste de repli : nom lisible, niveaux sûrs, pas le défaut.
+        let liste = vec![
+            codex("gpt-6.2-sol", 1),
+            ModeleListe { rank: Some(3), label: Some("GPT-6.6-Luna".into()), ..m("gpt-6.6-luna") },
+            codex("gpt-6-luna", 8),
+            ModeleListe { rank: Some(4), ..m("gpt-7-nova") },
+        ];
+        let l = construire("openai", &liste, &metas_openai());
+        assert_eq!(ids(&l, false), ["gpt-6.2-sol", "gpt-6.6-luna", "gpt-7-nova"]);
+        assert!(l[0].defaut, "le défaut reste celui du fournisseur");
+        let luna = &l[1];
+        assert_eq!(luna.label, "GPT-6.6 Luna");
+        assert_eq!(luna.reflexion, ["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(luna.reflexion_defaut, "medium");
+        assert_eq!(l[2].label, "GPT-7 Nova", "nom tiré de l'identifiant");
+        assert_eq!(ids(&l, true), ["gpt-6-luna"], "Luna précédente dans les anciens");
+        // Claude et Google : même règle.
+        let claude = construire("anthropic", &[m("claude-opus-5-5"), m("claude-opus-6-1"), m("claude-sonnet-5-5")], &[
+            meta("claude-opus-5-5", "claude-opus", "2026-09-22"),
+            meta("claude-sonnet-5-5", "claude-sonnet", "2026-09-28"),
+        ]);
+        assert_eq!(ids(&claude, false), ["claude-opus-6-1", "claude-sonnet-5-5"]);
+        assert_eq!(claude[0].label, "Opus 6.1");
+        assert_eq!(claude[0].reflexion_defaut, "medium");
+        let google = construire("google", &[m("gemini-3.8-flash-tiered"), ModeleListe { label: Some("Gemini 5 Flash".into()), ..m("gemini-5-flash") }], &[]);
+        let g = google.iter().find(|x| x.id == "gemini-5-flash").unwrap();
+        assert!(!g.masque);
+        assert_eq!(g.label, "Gemini 5 Flash");
+        assert_eq!(g.reflexion, ["low", "medium", "high"], "jamais xhigh ni minimal sur Antigravity");
+    }
+
+    #[test]
+    fn liste_du_compte_jamais_lue_modeles_recents_de_models_dev() {
+        // Compte ChatGPT à reconnecter (jeton refusé) : pas la liste écrite en dur, les récents.
+        let mut metas = metas_codex();
+        metas.push(meta("gpt-6.3-astra-healthcare", "gpt-astra", "2026-12-11"));
+        metas.push(meta("gpt-5.5-pro", "gpt-pro", "2026-04-23"));
+        metas.push(meta("gpt-6.2-mini", "gpt-mini", "2026-11-30"));
+        metas.push(Meta { obsolete: true, ..meta("gpt-daybreak-red-latest", "gpt", "2026-08-07") });
+        let mut c = Catalogue { fetched_at_ms: Some(0), ..Catalogue::default() };
+        c.metadonnees.insert("openai".into(), metas);
+        c.metadonnees.insert("google".into(), vec![meta("gemini-4-hydrogen", "gemini", "2026-11-12")]);
+        c.erreurs.insert("openai".into(), "auth error: openai oauth refresh failed with 401 Unauthorized".into());
+        c.erreurs.insert("google".into(), "network error".into());
+        calculer(&mut c);
+        let l = &c.modeles["openai"];
+        assert_eq!(ids(l, false), ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]);
+        assert!(l[0].defaut);
+        assert!(!l.iter().any(|x| x.id.contains("pro") || x.id.contains("mini") || x.id.contains("healthcare")));
+        assert!(!c.modeles.contains_key("google"), "identifiants Antigravity différents : repli de l'interface");
+        // Liste lue une fois puis erreur : la liste gardée, pas models.dev.
+        c.fournisseurs.insert("openai".into(), vec![codex("gpt-6.2-sol", 1)]);
+        calculer(&mut c);
+        assert_eq!(ids(&c.modeles["openai"], false), ["gpt-6.2-sol"]);
+    }
+
+    #[test]
+    fn noms_chatgpt_lisibles() {
+        assert_eq!(nom_chatgpt("GPT-6.3-Astra"), "GPT-6.3 Astra");
+        assert_eq!(nom_chatgpt("GPT-6-Luna"), "GPT-6 Luna");
+        assert_eq!(nom_chatgpt("GPT-6.1 Terra"), "GPT-6.1 Terra");
+        assert_eq!(nom_chatgpt("GPT-5.5"), "GPT-5.5");
+        assert_eq!(nom_chatgpt("Daybreak Blue"), "Daybreak Blue");
     }
 }
