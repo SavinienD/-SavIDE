@@ -7,14 +7,32 @@ import type { ModelEntry } from "./models";
 
 export const SEPARATEUR_COMPTE = "~";
 
-/** Compte connecté d'un fournisseur (commande `list_provider_accounts`). */
+/** Un compte ajouté, fusionné, promu ou retiré : la carte du fournisseur relit
+ *  son état (le compte principal a pu changer). */
+export const COMPTES_CHANGED_EVENT = "axecode:comptes-changed";
+
+/** Compte d'un fournisseur (commande `list_provider_accounts`, source unique du moteur :
+ *  src-tauri/src/comptes.rs). `needsReconnect` : refusé par le fournisseur,
+ *  affiché « Déconnecté – Reconnecter », sans modèles. */
 export type CompteModele = {
   providerId: string;
   base: string;
   email?: string | null;
   plan?: string | null;
   connected?: boolean;
+  needsReconnect?: boolean;
 };
+
+/** Fournisseurs dont les modèles sont proposés : ceux du registre, moins les
+ *  comptes que la liste des comptes dit déconnectés (même si le registre n'a pas encore suivi). */
+export function fournisseursUtilisables(
+  configures: readonly string[] | null | undefined,
+  comptes: readonly CompteModele[] | null | undefined = [],
+): string[] {
+  const liste = Array.isArray(comptes) ? comptes : [];
+  const hors = new Set(liste.filter((c) => c.connected === false || c.needsReconnect).map((c) => c.providerId));
+  return (Array.isArray(configures) ? configures : []).filter((p) => !hors.has(p));
+}
 
 export function baseDuFournisseur(provider: string): string {
   const i = provider.indexOf(SEPARATEUR_COMPTE);

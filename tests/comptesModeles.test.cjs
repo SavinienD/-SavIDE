@@ -53,3 +53,19 @@ test("compte principal déconnecté, compte ajouté seul : ses modèles restent"
 test("un seul compte : liste inchangée", () => {
   assert.deepEqual(C.modelesAvecComptes(cat, ["anthropic", "openai"], []), cat);
 });
+// Un compte refusé n'a plus de modèles ; un seul compte valide suffit.
+test("compte déconnecté : ses modèles sont retirés, ceux du compte valide restent", () => {
+  const comptes = [
+    { providerId: "anthropic", base: "anthropic", email: "a@exemple.fr", connected: false, needsReconnect: true },
+    { providerId: "anthropic~2", base: "anthropic", email: "b@gmail.com", connected: true },
+  ];
+  const configures = C.fournisseursUtilisables(["anthropic", "anthropic~2", "openai"], comptes);
+  assert.deepEqual(configures, ["anthropic~2", "openai"]);
+  const out = C.modelesAvecComptes(cat, configures, comptes).filter((m) => configures.includes(m.provider));
+  assert.deepEqual(out.map((m) => m.value), ["anthropic~2:claude-opus-5-5", "anthropic~2:claude-haiku-5-5", "openai:gpt-6-sol"]);
+  // Reconnecté : de nouveau proposé, sans redémarrage (la liste suffit).
+  comptes[0] = { ...comptes[0], connected: true, needsReconnect: false };
+  assert.deepEqual(C.fournisseursUtilisables(["anthropic", "anthropic~2"], comptes), ["anthropic", "anthropic~2"]);
+  assert.deepEqual(C.fournisseursUtilisables(["anthropic", "google"]), ["anthropic", "google"]);
+  assert.deepEqual(C.fournisseursUtilisables(undefined, undefined), []);
+});

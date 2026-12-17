@@ -188,6 +188,8 @@ export type OpenAiProviderConnectionState = ProviderConnectionState;
 export type OpenAiProviderStatus = {
   connected: boolean;
   connectionState: OpenAiProviderConnectionState;
+  /** Compte refusé par le fournisseur : « Déconnecté – Reconnecter ». */
+  needsReconnect?: boolean;
   email?: string | null;
   accountId?: string | null;
   planType?: string | null;
@@ -200,6 +202,8 @@ export type OpenAiProviderStatus = {
 export type AnthropicProviderStatus = {
   connected: boolean;
   connectionState: ProviderConnectionState;
+  /** Compte refusé par le fournisseur : « Déconnecté – Reconnecter ». */
+  needsReconnect?: boolean;
   /** Compte de l'abonnement Claude (profil OAuth), si connu. */
   email?: string | null;
   planType?: string | null;

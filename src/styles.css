@@ -4500,6 +4500,12 @@ textarea {
   color: var(--text-3);
 }
 
+/* Compte refusé par le fournisseur : « Déconnecté – Reconnecter ». */
+.settings-pane__chip[data-tone="warn"] {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+}
+
 /* ----- Server detail (drill-down) ----- */
 
 .settings-pane__detail {
