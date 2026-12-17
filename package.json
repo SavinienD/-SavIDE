@@ -1,7 +1,7 @@
 {
   "name": "axecode",
   "private": true,
-  "version": "1.9.10",
+  "version": "1.9.15",
   "type": "module",
   "scripts": {
     "dev": "vite",
