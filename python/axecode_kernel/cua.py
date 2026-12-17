@@ -1,7 +1,7 @@
 """cua : piloter le bureau de ce poste (capture, clic, frappe, fenetres) via cua-driver.
 
 A utiliser UNIQUEMENT quand l'utilisateur le demande explicitement.
-Syntaxe de cua-driver 0.59 : run("call", "<outil>", '<json>') ; liste des outils : run("list-tools") ;
+Syntaxe de cua-driver 0.73 : run("call", "<outil>", '<json>') ; liste des outils : run("list-tools") ;
 detail d'un outil : run("describe", "<outil>"). Le demon (cua-driver serve) est lance tout seul si besoin.
 """
 import json, os, subprocess, sys, time
@@ -41,9 +41,57 @@ def _demarrer_demon():
             pass
     return False
 
+_SANS_DEMON = {"serve", "stop", "status", "--version", "-V", "--help", "-h", "help"}
+_VERIFIES = set()
+
+def _version_annoncee(sortie):
+    """« cua-driver 0.73.7 » -> « 0.73.7 »."""
+    for mot in sortie.split():
+        if mot[:1].isdigit() and "." in mot:
+            return mot.rstrip(".,;:")
+    return None
+
+def _version_du_demon(sortie):
+    """`driver_version` du rapport JSON de health_report (version du demon qui a repondu)."""
+    debut = sortie.find("{")
+    if debut < 0:
+        return None
+    try:
+        v, _ = json.JSONDecoder().raw_decode(sortie[debut:])
+    except ValueError:
+        return None
+    return v.get("driver_version") if isinstance(v, dict) else None
+
+def _demon_a_jour(args):
+    """Demon d'une autre version (reste d'une version precedente) : la commande lui parle sans
+    controle. Une fois par binaire : --version compare a driver_version de health_report ;
+    s'ils different, stop puis serve avec ce binaire."""
+    b = _binaire()
+    if not args or args[0] in _SANS_DEMON or b in _VERIFIES:
+        return
+    _VERIFIES.add(b)
+    try:
+        code, out = _lancer(["--version"], 10)
+        binaire = _version_annoncee(out) if code == 0 else None
+        if not binaire:
+            return
+        code, out = _lancer(["call", "health_report", '{"include":["binary_version"]}'], 10)
+        demon = _version_du_demon(out) if code == 0 else None
+        if not demon or demon == binaire:
+            return
+        _lancer(["stop"], 15)
+        for _ in range(20):
+            if _lancer(["status"], 5)[0] != 0:
+                break
+            time.sleep(0.25)
+        _demarrer_demon()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
 def run(*args, timeout=60):
     """Lance `cua-driver <args>` et renvoie sa sortie (erreur levee si echec)."""
     args = [str(a) for a in args]
+    _demon_a_jour(args)
     code, out = _lancer(args, timeout)
     if code and "daemon is not running" in out and args[:1] != ["serve"] and _demarrer_demon():
         code, out = _lancer(args, timeout)
