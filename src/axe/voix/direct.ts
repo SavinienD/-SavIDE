@@ -22,9 +22,13 @@ export const SILENCE_MS = 250;
  * Pause de fin de phrase : au-delà de 1,2 s de voix, un silence de 0,5 s coupe aussi. Le
  * morceau part pendant que l'on va cliquer sur Terminer, et la fin n'a plus rien à
  * transcrire. Mesuré : fin de dictée 2,2-2,4 s -> 1,6-1,7 s, même taux d'erreur.
+ * Seuil relevé de 1,2 s à 3 s de voix (17/12/2026, simulation temps réel de 12 phrases lues
+ * contre le Whisper avec VAD) : à 1,2 s, chaque virgule coupait des bouts de 1 à 2 s sans contexte,
+ * que Whisper transcrit mal ou fait boucler. 1,2 s : 30,4 % d'erreurs de mots, fin 1,00 s en
+ * moyenne ; 3 s : 24,9 %, fin 0,91 s (5 s : 23,1 %, mais fin 1,15 s et jusqu'à 3,4 s).
  */
 export const PAUSE_FIN_MS = 500;
-export const PAUSE_FIN_MIN_MS = 1_200;
+export const PAUSE_FIN_MIN_MS = 3_000;
 /** Au-delà de 2× le temps réel, le modèle « moyen » ne suit plus : on passe au « petit ». */
 export const SEUIL_TEMPS_REEL = 2;
 /** La mesure automatique est refaite au bout d'un jour (charge de la machine variable). */

@@ -154,12 +154,20 @@ fn engines() -> Vec<Engine> {
 /// 2 à 4,5 s) : à 512 des mots manquent et un morceau coupé en plein mot boucle
 /// (« ma maman, ma maman… », jusqu'à 40 s de replis qui bloquent le serveur) ; à 768 le
 /// texte est celui de la fenêtre complète pour ≈ 2× moins de temps.
+/// Multiple de 256 trames (17/12/2026) : avant whisper.cpp 1.9.6, l'attention « flash »
+/// (activée par défaut) complète la fenêtre au multiple de 256 suivant et le modèle lit les
+/// trames de remplissage : c'était la cause des 960 et 896 « très dégradés ». Mesuré sur
+/// 12 phrases lues (FLEURS fr) avec small q8_0 : 1.9.5 à 576-896 trames, 26 % d'erreurs de mots
+/// au lieu de 14 % et un repli de 21 s ; 1.9.6 corrige, mais le whisper.cpp 1.8.3 de
+/// whisper-rs 0.16 (moteur local) et les serveurs plus anciens ont encore le défaut. Les
+/// multiples de 256 (768, 1024, 1280) sont sûrs avec toutes les versions. Plancher 768
+/// revérifié : à 256-512 trames, des morceaux de 1,7 à 2,3 s coupés en direct bouclent (13 à 15 s).
 /// `None` = fenêtre complète.
 pub fn audio_ctx_for(duration_ms: Option<u64>) -> Option<u32> {
     let ms = duration_ms.filter(|ms| *ms > 0)?;
     let frames = ms as f64 / 20.0;
     let ctx = (frames * 1.3 + 100.0).ceil() as u32;
-    let ctx = ctx.div_ceil(64) * 64;
+    let ctx = ctx.div_ceil(256) * 256;
     let ctx = ctx.max(768);
     (ctx < 1400).then_some(ctx)
 }
@@ -695,8 +703,16 @@ mod tests {
         assert_eq!(audio_ctx_for(Some(0)), None);
         // 3 s -> plancher de 768 trames (≈ 15 s) : 256 et 512 bouclent sur un morceau court.
         assert_eq!(audio_ctx_for(Some(3_000)), Some(768));
-        // 12,4 s -> 620 trames × 1,3 + 100 = 906 -> 960.
-        assert_eq!(audio_ctx_for(Some(12_400)), Some(960));
+        // 12,4 s -> 620 trames × 1,3 + 100 = 906 -> 1024 (multiple de 256).
+        assert_eq!(audio_ctx_for(Some(12_400)), Some(1024));
+        assert_eq!(audio_ctx_for(Some(9_000)), Some(768));
+        assert_eq!(audio_ctx_for(Some(10_500)), Some(1024));
+        for ms in (500..20_000).step_by(250) {
+            if let Some(ctx) = audio_ctx_for(Some(ms)) {
+                assert_eq!(ctx % 256, 0, "{ms} ms -> {ctx}");
+                assert!(ctx >= 768 && f64::from(ctx) >= ms as f64 / 20.0, "{ms} ms -> {ctx}");
+            }
+        }
         // au-delà de ≈ 20 s, fenêtre complète.
         assert_eq!(audio_ctx_for(Some(25_000)), None);
         assert_eq!(audio_ctx_for(Some(120_000)), None);
