@@ -69,6 +69,21 @@ pub(crate) struct ProviderQuota {
     supported: bool,
     error: Option<String>,
     windows: Vec<QuotaWindow>,
+    /// Compte refusé par le fournisseur : « Déconnecté – Reconnecter » (en
+    /// orange), comme dans Réglages > Fournisseurs ; ses modèles sont retirés.
+    deconnecte: bool,
+}
+
+pub(crate) const COMPTE_DECONNECTE: &str = "Déconnecté – Reconnecter (Réglages > Fournisseurs)";
+
+fn libelle(base: &str) -> String {
+    if base == "openai" { "ChatGPT".into() } else { "Claude".into() }
+}
+
+fn deconnecter(quota: &mut ProviderQuota) {
+    quota.deconnecte = true;
+    quota.error = Some(COMPTE_DECONNECTE.into());
+    quota.windows.clear();
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -109,7 +124,9 @@ impl Default for Urls {
     }
 }
 
-static CACHE: StdMutex<Option<QuotaReport>> = StdMutex::new(None);
+/// Rapport gardé avec la liste des comptes lus : un compte connecté,
+/// fusionné, refusé ou retiré depuis le rend périmé tout de suite (pastille = Réglages).
+static CACHE: StdMutex<Option<(Vec<CompteConnecte>, QuotaReport)>> = StdMutex::new(None);
 
 fn history_path() -> Option<PathBuf> {
     comptes::dossier().map(|dossier| dossier.join(HISTORY_FILE))
@@ -472,12 +489,13 @@ async fn account_quota(
 ) -> (ProviderQuota, Vec<Sample>) {
     let mut quota = ProviderQuota {
         provider: compte.provider_id.clone(),
-        label: if compte.base == "openai" { "ChatGPT".into() } else { "Claude".into() },
+        label: libelle(&compte.base),
         account: compte.email.clone(),
         plan: compte.plan.clone(),
         supported: true,
         error: None,
         windows: Vec::new(),
+        deconnecte: false,
     };
     let raw = match compte.base.as_str() {
         "anthropic" => anthropic_raw(http, path, &urls.anthropic).await,
@@ -506,7 +524,8 @@ async fn account_quota(
     }
 }
 
-/// Rapport : chaque compte connecté de `dossier`, puis les fournisseurs `configured` sans quota.
+/// Rapport : chaque compte connecté de `dossier` (ceux à reconnecter sans lecture), puis les
+/// fournisseurs `configured` sans quota.
 async fn build_report(
     configured: &[String],
     dossier: Option<&Path>,
@@ -517,7 +536,7 @@ async fn build_report(
     let comptes = dossier.map(comptes::comptes_dans).unwrap_or_default();
     let history = load_history(history_file);
     let http = reqwest::Client::builder().timeout(HTTP_TIMEOUT).build().unwrap_or_default();
-    let lectures = comptes.iter().map(|compte| {
+    let lectures = comptes.iter().filter(|c| c.connected).map(|compte| {
         let path = dossier
             .map(|d| comptes::fichier_dans(d, &compte.base, comptes::rang(&compte.provider_id)))
             .unwrap_or_default();
@@ -526,9 +545,29 @@ async fn build_report(
     });
     let mut providers = Vec::new();
     let mut samples = Vec::new();
-    for (quota, points) in futures_util::future::join_all(lectures).await {
+    for (mut quota, points) in futures_util::future::join_all(lectures).await {
+        // Lecture refusée parce que le renouvellement vient d'être refusé.
+        if quota.error.is_some()
+            && dossier.and_then(|d| comptes::compte_dans(d, &quota.provider)).is_some_and(|c| c.needs_reconnect)
+        {
+            deconnecter(&mut quota);
+        }
         providers.push(quota);
         samples.extend(points);
+    }
+    for compte in comptes.iter().filter(|c| !c.connected) {
+        let mut quota = ProviderQuota {
+            provider: compte.provider_id.clone(),
+            label: libelle(&compte.base),
+            account: compte.email.clone(),
+            plan: compte.plan.clone(),
+            supported: true,
+            error: None,
+            windows: Vec::new(),
+            deconnecte: false,
+        };
+        deconnecter(&mut quota);
+        providers.push(quota);
     }
     for id in configured {
         if !providers.iter().any(|p| &p.provider == id) {
@@ -540,6 +579,7 @@ async fn build_report(
                 supported: false,
                 error: None,
                 windows: Vec::new(),
+                deconnecte: false,
             });
         }
     }
@@ -562,19 +602,23 @@ pub(crate) async fn provider_quota(
 ) -> std::result::Result<QuotaReport, String> {
     let now = now_ms() as u64;
     let force = input.map(|i| i.force).unwrap_or(false);
+    let dossier = comptes::dossier();
+    let lus = dossier.as_deref().map(comptes::comptes_dans).unwrap_or_default();
     if !force {
-        if let Some(cached) = CACHE.lock().ok().and_then(|guard| guard.clone()) {
-            if now.saturating_sub(cached.fetched_at_ms) < CACHE_TTL_MS {
+        if let Some((comptes_lus, cached)) = CACHE.lock().ok().and_then(|guard| guard.clone()) {
+            if comptes_lus == lus && now.saturating_sub(cached.fetched_at_ms) < CACHE_TTL_MS {
                 return Ok(cached);
             }
         }
     }
+    // Registre aligné sur les mêmes comptes que la pastille.
+    comptes::synchroniser_partage(&state.providers, &[]);
     let configured: Vec<String> = provider_registry_snapshot(&state)?.into_keys().collect();
-    let dossier = comptes::dossier();
     let history = history_path();
     let report = build_report(&configured, dossier.as_deref(), &Urls::default(), history.as_deref(), now).await;
+    let lus = dossier.as_deref().map(comptes::comptes_dans).unwrap_or_default();
     if let Ok(mut guard) = CACHE.lock() {
-        *guard = Some(report.clone());
+        *guard = Some((lus, report.clone()));
     }
     Ok(report)
 }
@@ -785,6 +829,24 @@ mod quota_tests {
         assert!(lignes.contains(r#""w":"five_hour""#), "{lignes}");
         assert!(lignes.contains(r#""w":"openai~2/seven_day""#), "{lignes}");
         assert_eq!(lignes.lines().count(), 5);
+    }
+
+    #[tokio::test]
+    async fn disconnected_account_is_shown_without_reading() {
+        // Compte refusé : « Déconnecté – Reconnecter », aucune requête.
+        let d = dossier_test("deconnecte");
+        claude(&d, "", "a@exemple.fr");
+        claude(&d, "2", "b@exemple.fr");
+        axecode_anthropic::mark_disconnected(&comptes::fichier_dans(&d, "anthropic", "2"), "renewal refused (400)").unwrap();
+        let claude_usage = json!({"five_hour": {"utilization": 10.0, "resets_at": "2099-01-01T00:00:00Z"}});
+        let (base, recues) = faux_serveur(vec![("/api/oauth/usage", 200, claude_usage.to_string())]).await;
+        let urls = Urls { anthropic: format!("{base}/api/oauth/usage"), chatgpt: format!("{base}/x") };
+        let rapport = build_report(&["anthropic".to_string()], Some(&d), &urls, None, now_ms() as u64).await;
+        let vus: Vec<_> = rapport.providers.iter().map(|p| (p.provider.as_str(), p.deconnecte, p.windows.len())).collect();
+        assert_eq!(vus, [("anthropic", false, 1), ("anthropic~2", true, 0)]);
+        assert_eq!(rapport.providers[1].error.as_deref(), Some(COMPTE_DECONNECTE));
+        assert_eq!(rapport.providers[1].account.as_deref(), Some("b@exemple.fr"));
+        assert_eq!(recues.lock().unwrap().len(), 1, "le compte refusé n'est pas lu");
     }
 
     #[tokio::test]

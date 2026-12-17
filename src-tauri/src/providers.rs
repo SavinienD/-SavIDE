@@ -48,6 +48,9 @@ pub(super) fn provider_from_registry(
 pub(super) async fn list_configured_model_providers(
     state: State<'_, DesktopState>,
 ) -> std::result::Result<Vec<String>, String> {
+    // Les comptes d'abonnement suivent la source unique (comptes.rs) : un
+    // compte refusé n'a plus de modèles, un compte redevenu utilisable les retrouve sans redémarrage.
+    crate::comptes::synchroniser_partage(&state.providers, &[]);
     let mut providers = state
         .providers
         .lock()
@@ -57,28 +60,6 @@ pub(super) async fn list_configured_model_providers(
         .collect::<Vec<_>>();
     providers.sort();
     Ok(providers)
-}
-
-pub(super) fn install_openai_provider(
-    providers: &Arc<StdMutex<HashMap<String, Arc<dyn Provider>>>>,
-) -> std::result::Result<(), String> {
-    let provider = OpenAiProvider::from_default_sources().map_err(error_to_string)?;
-    providers
-        .lock()
-        .map_err(|_| "registre des fournisseurs indisponible".to_string())?
-        .insert("openai".into(), Arc::new(provider) as Arc<dyn Provider>);
-    Ok(())
-}
-
-pub(super) fn install_anthropic_provider(
-    providers: &Arc<StdMutex<HashMap<String, Arc<dyn Provider>>>>,
-) -> std::result::Result<(), String> {
-    let provider = AnthropicProvider::from_default_sources().map_err(error_to_string)?;
-    providers
-        .lock()
-        .map_err(|_| "registre des fournisseurs indisponible".to_string())?
-        .insert("anthropic".into(), Arc::new(provider) as Arc<dyn Provider>);
-    Ok(())
 }
 
 pub(super) fn install_google_provider(
@@ -204,6 +185,7 @@ pub(super) fn openai_provider_status_from_auth(
     OpenAiProviderStatus {
         connected: auth.connected,
         connection_state: connection_state.to_string(),
+        needs_reconnect: auth.needs_reconnect,
         email: auth.email,
         account_id: auth.account_id,
         plan_type: auth.plan_type,
@@ -223,6 +205,7 @@ pub(super) fn anthropic_provider_status_from_auth(
     AnthropicProviderStatus {
         connected: auth.connected,
         connection_state: connection_state.to_string(),
+        needs_reconnect: auth.needs_reconnect,
         email: auth.email,
         plan_type: auth.plan,
         expires_at_ms: auth.expires_at_ms,
@@ -882,7 +865,7 @@ pub(super) async fn start_openai_oauth_login(
         let result =
             run_openai_oauth_server(listener, redirect_uri, oauth_state, pkce, cancel, cible).await;
         let login_outcome = match result {
-            Ok(()) => match installer_apres_connexion("openai", rang.as_deref(), &providers, install_openai_provider) {
+            Ok(()) => match installer_apres_connexion("openai", rang.as_deref(), &providers) {
                 Ok(()) if rang.is_none() => {
                     outils_par_abonnement_chatgpt(&store);
                     OpenAiLoginOutcome { success: true, error: None }
@@ -948,6 +931,16 @@ pub(super) async fn disconnect_openai_provider(
     }
     delete_default_auth().map_err(error_to_string)?;
     remove_openai_provider(&state.providers)?;
+    cancel_active_turns_for_provider(&state, "openai").await;
+    // Un compte ajouté devient le principal : la carte reste « Connecté ».
+    for (ancien, _) in crate::comptes::apres_changement(&state.providers, None) {
+        cancel_active_turns_for_provider(&state, &ancien).await;
+    }
+    let auth = load_default_auth_status().map_err(error_to_string)?;
+    if auth.connected {
+        let etat = "connected";
+        return Ok(openai_provider_status_from_auth(auth, etat, None, None));
+    }
     let mut tool_settings = state.store.load_tool_settings().map_err(error_to_string)?;
     if tool_settings.openai_image_use_subscription {
         tool_settings.openai_image_use_subscription = false;
@@ -1059,7 +1052,7 @@ pub(super) async fn start_anthropic_oauth_login(
         let result =
             run_anthropic_oauth_server(listener, redirect_uri, oauth_state, pkce, cancel, cible).await;
         let login_outcome = match result {
-            Ok(()) => match installer_apres_connexion("anthropic", rang.as_deref(), &providers, install_anthropic_provider) {
+            Ok(()) => match installer_apres_connexion("anthropic", rang.as_deref(), &providers) {
                 Ok(()) => AnthropicLoginOutcome {
                     success: true,
                     error: None,
@@ -1107,12 +1100,14 @@ pub(super) async fn disconnect_anthropic_provider(
     }
     delete_default_anthropic_auth().map_err(error_to_string)?;
     remove_anthropic_provider(&state.providers)?;
-    Ok(anthropic_provider_status_from_auth(
-        AnthropicAuthStatus::disconnected(),
-        "disconnected",
-        None,
-        None,
-    ))
+    cancel_active_turns_for_provider(&state, "anthropic").await;
+    // Un compte ajouté devient le principal : la carte reste « Connecté ».
+    for (ancien, _) in crate::comptes::apres_changement(&state.providers, None) {
+        cancel_active_turns_for_provider(&state, &ancien).await;
+    }
+    let auth = load_default_anthropic_auth_status().map_err(error_to_string)?;
+    let etat = if auth.connected { "connected" } else { "disconnected" };
+    Ok(anthropic_provider_status_from_auth(auth, etat, None, None))
 }
 
 /// Plan, quotas and models of the linked Google subscription (Google card).
@@ -1665,26 +1660,22 @@ pub(super) fn cible_connexion(base: &str, nouveau_compte: bool) -> std::result::
     }
 }
 
-/// après une connexion réussie : compte principal installé comme avant ;
-/// compte ajouté rangé (même e-mail qu'un compte existant = ce compte, renouvelé) puis installé.
+/// après une connexion réussie, principal (carte) ou ajouté : le compte est rangé puis installé.
+/// Pour les deux : même e-mail qu'un compte existant = ce compte, renouvelé (jamais un doublon) ;
+/// sans principal, il le devient ; registre aligné.
 pub(super) fn installer_apres_connexion(
     base: &str,
     rang: Option<&str>,
     providers: &Arc<StdMutex<HashMap<String, Arc<dyn Provider>>>>,
-    principal: fn(&Arc<StdMutex<HashMap<String, Arc<dyn Provider>>>>) -> std::result::Result<(), String>,
 ) -> std::result::Result<(), String> {
-    let Some(rang) = rang else { return principal(providers) };
-    let dossier = crate::comptes::dossier().ok_or_else(|| "dossier de données local introuvable".to_string())?;
-    let id = crate::comptes::ranger_nouveau_compte(&dossier, base, rang);
-    if id == base {
-        return principal(providers);
-    }
-    let provider = crate::comptes::construire(&id).ok_or_else(|| format!("compte {id} illisible après la connexion"))?;
-    providers
+    let id = crate::comptes::identifiant(base, rang.unwrap_or(""));
+    let changes = crate::comptes::apres_changement(providers, Some(&id));
+    let id = changes.into_iter().find(|(ancien, _)| *ancien == id).map(|(_, nouveau)| nouveau).unwrap_or(id);
+    let installe = providers
         .lock()
         .map_err(|_| "registre des fournisseurs indisponible".to_string())?
-        .insert(id, provider);
-    Ok(())
+        .contains_key(&id);
+    if installe { Ok(()) } else { Err(format!("compte {id} illisible après la connexion")) }
 }
 
 pub(super) async fn cancel_active_turns_for_provider(state: &DesktopState, provider_id: &str) {
