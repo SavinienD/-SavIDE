@@ -44,14 +44,17 @@ type Bouton = {
   setAttribute(nom: string, valeur: string): void;
   removeAttribute(nom: string): void;
 };
-type Barre = { scrollWidth: number; clientWidth: number; querySelectorAll(sel: string): ArrayLike<Bouton> };
+type Barre = Bouton & { scrollWidth: number; clientWidth: number; querySelectorAll(sel: string): ArrayLike<Bouton> };
 
-/** Place comptée : les noms rétrécissent jusqu'à leur largeur minimale (CSS), puis les derniers
+/** Place comptée : chaque nom garde sa largeur (140 px au plus, ellipse au-delà) et les derniers
  *  dossiers (jamais celui qui est ouvert) sont cachés (data-cache) tant que la barre déborde :
- *  aucun bouton coupé à moitié. Les dossiers cachés restent joignables par Ctrl+n, l'accueil et
+ *  des noms lisibles plutôt que tous coupés, aucun bouton coupé à moitié. Pendant la mesure
+ *  (data-mesure), le dossier ouvert ne rétrécit pas non plus ; s'il reste seul et trop long, il
+ *  rétrécit ensuite (ellipse). Les dossiers cachés restent joignables par Ctrl+n, l'accueil et
  *  la palette. Rend le nombre de dossiers cachés. */
 export function ajusterBarre(nav: Barre): number {
   const boutons = Array.from(nav.querySelectorAll(".barre-dossiers__btn"));
+  nav.setAttribute("data-mesure", "true");
   for (const b of boutons) b.removeAttribute("data-cache");
   let caches = 0;
   for (let i = boutons.length - 1; i >= 0 && nav.scrollWidth > nav.clientWidth + 1; i--) {
@@ -59,5 +62,6 @@ export function ajusterBarre(nav: Barre): number {
     boutons[i].setAttribute("data-cache", "true");
     caches += 1;
   }
+  nav.removeAttribute("data-mesure");
   return caches;
 }

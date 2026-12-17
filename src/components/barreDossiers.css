@@ -1,17 +1,16 @@
 /* barre-dossiers — le nom de chaque dossier numéroté dans la barre du haut (au lieu de 1 2 3…) :
- * discrets (texte gris, sans cadre), le dossier ouvert seul a un fond. Noms longs coupés par une
- * ellipse (chemin complet au survol). Quand la place manque, les noms rétrécissent jusqu'à
- * rester lisibles, puis les derniers dossiers sont cachés (ajusterBarre : data-cache) ; la
- * barre cède sa place avant le nom du dossier de travail, les autres noms avant celui du dossier
- * ouvert (rétrécissement 5 contre 1 ; jamais une somme < 1, qui laisserait déborder). Ctrl+1…9
- * marche toujours. */
+ * discrets (texte gris, sans cadre), le dossier ouvert seul a un fond. Chaque nom garde sa
+ * largeur (140 px au plus, ellipse au-delà, chemin complet au survol) ; quand la place manque,
+ * les derniers dossiers sont cachés (ajusterBarre : data-cache) plutôt que tous coupés. La barre
+ * cède sa place avant le nom du dossier de travail ; le dossier ouvert, resté seul, rétrécit
+ * (ellipse) au lieu de déborder. Ctrl+1…9 marche toujours. */
 .barre-dossiers {
   display: flex; align-items: center; gap: 2px; flex: 0 1000 auto; min-width: 0;
   overflow: hidden; margin: 0 4px 0 6px; -webkit-app-region: no-drag;
 }
 .barre-dossiers__btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-  flex: 0 5 auto; min-width: 72px; max-width: 140px; height: 20px; padding: 0 6px;
+  flex: 0 0 auto; max-width: 140px; height: 20px; padding: 0 6px;
   border: 1px solid transparent; border-radius: 4px; background: none;
   color: var(--text-3); font-family: var(--font-ui); font-size: var(--fs-xs); font-weight: 500; line-height: 1;
   white-space: nowrap; cursor: pointer;
@@ -20,7 +19,11 @@
 .barre-dossiers__nom { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .barre-dossiers__btn:hover { background: var(--bg-3); color: var(--text-0); }
 .barre-dossiers__btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.barre-dossiers__btn[aria-current="true"] { background: var(--bg-4); border-color: var(--line-strong); color: var(--text-0); cursor: default; flex-shrink: 1; }
+.barre-dossiers__btn[aria-current="true"] {
+  background: var(--bg-4); border-color: var(--line-strong); color: var(--text-0); cursor: default;
+  flex-shrink: 1; min-width: 48px;
+}
+.barre-dossiers[data-mesure="true"] .barre-dossiers__btn { flex-shrink: 0; }
 /* indic-travail — rond devant le nom quand le dossier travaille (même rond que l'accueil). */
 .barre-dossiers__travail {
   width: 10px; height: 10px; border-radius: 50%; flex: 0 0 10px;

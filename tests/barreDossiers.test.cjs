@@ -68,8 +68,13 @@ test("place comptée : les derniers dossiers se cachent (jamais l'ouvert), tout 
     return { largeur, getAttribute: (k) => a.get(k) ?? null, setAttribute: (k, v) => a.set(k, v), removeAttribute: (k) => a.delete(k), cache: () => a.get("data-cache") === "true" };
   };
   const boutons = [bouton(80), bouton(80), bouton(80, true), bouton(80), bouton(80)];
+  const attributs = new Map();
   const nav = { clientWidth: 250, querySelectorAll: () => boutons,
-    get scrollWidth() { return boutons.filter((b) => !b.cache()).reduce((s, b) => s + b.largeur, 0); } };
+    getAttribute: (k) => attributs.get(k) ?? null, setAttribute: (k, v) => attributs.set(k, v), removeAttribute: (k) => attributs.delete(k),
+    get scrollWidth() {
+      assert.equal(attributs.get("data-mesure"), "true", "mesure faite sans rétrécissement");
+      return boutons.filter((b) => !b.cache()).reduce((s, b) => s + b.largeur, 0);
+    } };
   assert.equal(N.ajusterBarre(nav), 2);
   assert.deepEqual(boutons.map((b) => b.cache()), [false, false, false, true, true]);
   nav.clientWidth = 170; // plus étroit : le 2 part aussi, l'ouvert (3) reste
@@ -78,6 +83,7 @@ test("place comptée : les derniers dossiers se cachent (jamais l'ouvert), tout 
   nav.clientWidth = 1000;
   assert.equal(N.ajusterBarre(nav), 0);
   assert.ok(boutons.every((b) => !b.cache()));
+  assert.equal(attributs.has("data-mesure"), false, "plus de mesure en cours après l'ajustement");
 });
 
 test("composant : le nom (ellipse) remplace le chiffre ; chemin complet et Ctrl+n dans l'infobulle", () => {
@@ -92,4 +98,6 @@ test("composant : le nom (ellipse) remplace le chiffre ; chemin complet et Ctrl+
   assert.match(c, /\.barre-dossiers__nom \{[^}]*text-overflow: ellipsis/);
   assert.match(c, /\.barre-dossiers__btn\[data-cache="true"\] \{ display: none; \}/);
   assert.match(c, /\.barre-dossiers \{[^}]*flex: 0 1000 auto/);
+  assert.match(c, /\.barre-dossiers__btn \{[^}]*flex: 0 0 auto; max-width: 140px/, "les noms gardent leur largeur");
+  assert.match(c, /\.barre-dossiers\[data-mesure="true"\] \.barre-dossiers__btn \{ flex-shrink: 0; \}/);
 });
