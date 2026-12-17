@@ -1,29 +1,31 @@
-/* barre-dossiers — petits boutons 1 2 3… dans la barre du haut : discrets (texte gris,
- * sans cadre), le dossier ouvert seul a un fond. Moins de boutons quand la barre est étroite. */
+/* barre-dossiers — le nom de chaque dossier numéroté dans la barre du haut (au lieu de 1 2 3…) :
+ * discrets (texte gris, sans cadre), le dossier ouvert seul a un fond. Noms longs coupés par une
+ * ellipse (chemin complet au survol). Quand la place manque, les noms rétrécissent jusqu'à
+ * rester lisibles, puis les derniers dossiers sont cachés (ajusterBarre : data-cache) ; la
+ * barre cède sa place avant le nom du dossier de travail. Ctrl+1…9 marche toujours. */
 .barre-dossiers {
-  display: flex; align-items: center; gap: 2px; flex: 0 0 auto;
-  margin: 0 4px 0 6px; -webkit-app-region: no-drag;
+  display: flex; align-items: center; gap: 2px; flex: 0 1000 auto; min-width: 0;
+  overflow: hidden; margin: 0 4px 0 6px; -webkit-app-region: no-drag;
 }
 .barre-dossiers__btn {
-  display: inline-flex; align-items: center; justify-content: center;
-  min-width: 20px; height: 20px; padding: 0 4px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  flex: 0 1 auto; min-width: 72px; max-width: 140px; height: 20px; padding: 0 6px;
   border: 1px solid transparent; border-radius: 4px; background: none;
-  color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-xs); line-height: 1;
-  font-variant-numeric: tabular-nums; cursor: pointer;
+  color: var(--text-3); font-family: var(--font-ui); font-size: var(--fs-xs); font-weight: 500; line-height: 1;
+  white-space: nowrap; cursor: pointer;
 }
+.barre-dossiers__btn[data-cache="true"] { display: none; }
+.barre-dossiers__nom { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .barre-dossiers__btn:hover { background: var(--bg-3); color: var(--text-0); }
-.barre-dossiers__btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
-.barre-dossiers__btn[aria-current="true"] { background: var(--bg-4); border-color: var(--line-strong); color: var(--text-0); cursor: default; }
-/* indic-travail — rond à la place du chiffre quand le dossier travaille (même rond que l'accueil). */
+.barre-dossiers__btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.barre-dossiers__btn[aria-current="true"] { background: var(--bg-4); border-color: var(--line-strong); color: var(--text-0); cursor: default; flex-shrink: 0.2; }
+/* indic-travail — rond devant le nom quand le dossier travaille (même rond que l'accueil). */
 .barre-dossiers__travail {
   width: 10px; height: 10px; border-radius: 50%; flex: 0 0 10px;
   border: 2px solid var(--line-strong); border-top-color: var(--accent-2);
   animation: spin 0.85s linear infinite;
 }
 @media (prefers-reduced-motion: reduce) { .barre-dossiers__travail { animation-duration: 2.5s; } }
-@media (max-width: 1100px) {
-  .barre-dossiers__btn:nth-child(n + 4):not([aria-current="true"]) { display: none; }
-}
 /* Petite fenêtre ou gros zoom : seul le dossier ouvert reste, puis plus rien (la barre
  * garde sa place pour ses boutons ; Ctrl+1…9 marche toujours). */
 @media (max-width: 920px) {

@@ -695,7 +695,7 @@ export const SCENES = [
     temoins: [`ouvert:${WS}`, "ouvertures:3"] },
   { id: "accueil-ordre-maj", sim: { ouvrirChemin: true }, stockage: () => ({ ...colonnes([ids(3)]), "axecode.recentWorkspaces": RECENTS_TROIS() }), touches: ["Control+3", "Control+Shift+h"],
     temoins: ["sel:.welcome__recent[data-numero='1'][title^='Ouvrir atelier-durand']", "sel:.welcome__recent[data-numero='2'][title^='Ouvrir savide']"] },
-  // barre-dossiers (06/11) — boutons 1 2 3… juste avant l'indicateur de quota ; clic = bascule, l'ordre
+  // barre-dossiers (06/11) — boutons des dossiers numérotés (le NOM du dossier depuis le 17/12, place comptée) juste avant l'indicateur de quota ; clic = bascule, l'ordre
   // ne bouge pas, le dossier ouvert est marqué ; nom au survol ; 9 au plus (moins si la barre est étroite).
   // indic-travail — le chiffre du dossier devient un rond quand ses agents travaillent (dossier affiché ET
   // autre dossier) ; la conversation dont seul le sous-agent travaille a le rond dans la liste et l'onglet.
@@ -703,18 +703,18 @@ export const SCENES = [
     temoins: ["sel:.conv-row[data-conversation-id='c-002'][data-streaming='true'] .conv-row__spinner",
       "sel:.conv-row[data-conversation-id='c-003'][data-streaming='false']",
       "si>860:sel:.barre-dossiers__btn[data-numero='1'][data-travail='true'] .barre-dossiers__travail",
-      "si>920:sel:.barre-dossiers__btn[data-numero='2'][data-travail='true'] .barre-dossiers__travail",
-      "si>920:sel:.barre-dossiers__btn[data-numero='3']:not([data-travail])"] },
+      "si>1300:sel:.barre-dossiers__btn[data-numero='2'][data-travail='true'] .barre-dossiers__travail",
+      "si>1300:sel:.barre-dossiers__btn[data-numero='3']:not([data-travail])"] },
   { id: "ide-barre-dossiers", sim: { ouvrirChemin: true }, stockage: () => ({ ...colonnes([ids(3)]), "axecode.recentWorkspaces": RECENTS_TROIS() }),
     temoins: ["si>1100:compte:.barre-dossiers__btn=3", "si>860:sel:.barre-dossiers__btn[data-numero='1'][aria-current='true']",
-      "si>920:sel:.barre-dossiers__btn[data-numero='2'][title='cabinet-martin · Ctrl+2']",
-      "si>920:clic:.barre-dossiers__btn[data-numero='3']", "si<861:absent:.barre-dossiers"] },
+      "si>1300:sel:.barre-dossiers__btn[data-numero='2'][title^='cabinet-martin · Ctrl+2'][title$='Clients\\\\cabinet-martin'] .barre-dossiers__nom", "si>1300:cabinet-martin",
+      "si>1300:clic:.barre-dossiers__btn[data-numero='3']", "si<861:absent:.barre-dossiers"] },
   { id: "ide-barre-dossiers-clic", sim: { ouvrirChemin: true }, stockage: () => ({ ...colonnes([ids(3)]), "axecode.recentWorkspaces": RECENTS_TROIS() }),
     clics: [".barre-dossiers__btn[data-numero='3']"],
     temoins: ["ouvert:C:\\Users\\utilisateur\\Documents\\Clients\\atelier-durand", "si>860:sel:.barre-dossiers__btn[data-numero='3'][aria-current='true']",
       "si>1100:sel:.barre-dossiers__btn[data-numero='1'][title^='savide']"] },
   { id: "ide-barre-dossiers-9", sim: {}, stockage: () => ({ ...colonnes([ids(3)]), "axecode.recentWorkspaces": [{ path: WS, name: "savide", lastOpenedMs: 1_800_000_000_000 }, ...recents25()] }),
-    temoins: ["si>1100:compte:.barre-dossiers__btn=9", "si>860:sel:.barre-dossiers__btn[data-numero='1'][aria-current='true']", "absent:.barre-dossiers__btn[data-numero='10']"] },
+    temoins: ["si>1100:sel:.barre-dossiers__btn[data-numero='2'] .barre-dossiers__nom", "si>860:sel:.barre-dossiers__btn[data-numero='1'][aria-current='true']", "absent:.barre-dossiers__btn[data-numero='10']"] },
   { id: "libre-barre-dossiers", sim: {}, libre: true, temoins: ["si>920:sel:.axe-freechat .barre-dossiers__btn[data-numero='1']", "absent:.axe-freechat .barre-dossiers__btn[aria-current]"] },
   // macOS : ⌘F (hors éditeur) ouvre la recherche dans les fichiers.
   { id: "mac-cmd-f", mac: true, sim: {}, stockage: () => colonnes([ids(3)]), touches: ["Meta+f"], temoins: ["sel:.sidebar__head-btn[data-active='true']"] },
