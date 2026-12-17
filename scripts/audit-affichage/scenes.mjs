@@ -1249,3 +1249,11 @@ export const SCENES = [
 ];
 SCENES.push(...SCENES_INTEROP);
 SCENES.push(...scenesTheme({ colonnes, ids, fileAttente }));
+
+// 17/12/2026 — onglets du navigateur utilisables : « + » ajoute un onglet, × en ferme un, un clic
+// sur un onglet l'affiche (même départ que « navigateur-onglets » : trois onglets).
+const NAV_ONGLETS = SCENES.find((s) => s.id === "navigateur-onglets");
+if (NAV_ONGLETS) SCENES.push({ ...NAV_ONGLETS, id: "navigateur-onglets-utiliser",
+  cliquer: [".nav__onglet-nouveau", ".nav__onglets .nav__onglet:nth-child(2) .nav__onglet-fermer", ".nav__onglets .nav__onglet:first-child"],
+  temoins: ["compte:.nav__onglets .nav__onglet=3", "sel:.nav__onglets .nav__onglet:first-child[data-actif='true']",
+    "absent:.nav__onglet[title^='tauri']", "sel:.nav__onglet-nouveau"] });
