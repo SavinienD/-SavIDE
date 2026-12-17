@@ -16,6 +16,7 @@ pub use auth::{
 pub use auth::{account_from_profile, ensure_account, ensure_default_account, fetch_account, AnthropicAccount};
 // several Claude accounts, each in its own file.
 pub use auth::{exchange_oauth_code_into, load_auth_status};
+pub use auth::{mark_disconnected, refresh_refused};
 pub use client::{AnthropicConfig, AnthropicProvider};
 // providers
 pub use compat::{discover_models, fetch_oauth_usage};
