@@ -3,9 +3,11 @@
 // un groupe par fournisseur et par compte (e-mail en sous-titre).
 // Anciens modèles dans une section repliable « Anciens modèles » en bas de
 // chaque groupe : fermée par défaut, état mémorisé, ouverte si le modèle de la conversation y est.
+// Sous « Actualiser la liste », un avis par compte dont la liste est illisible.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Icon } from "@iconify/react";
-import type { ModelEntry } from "../../lib/models";
+import { titreGroupeModele, type ModelEntry } from "../../lib/models";
+import { avisCatalogue } from "../../lib/catalogueModeles";
 import {
   anciensOuverts,
   ecrireAnciensOuverts,
@@ -17,7 +19,7 @@ import {
   SEUIL_RECHERCHE,
   type PlacementMenu,
 } from "../../lib/menuModeles";
-import { actualiserCatalogue } from "../../lib/useCatalogueModeles";
+import { actualiserCatalogue, useErreursCatalogue } from "../../lib/useCatalogueModeles";
 
 type Props = {
   modeles: readonly ModelEntry[];
@@ -58,6 +60,17 @@ export function MenuModeles({ modeles, choisi, ancre, titreFournisseur, iconeFou
   };
   // « Actualiser » : relit la liste des modèles des comptes connectés.
   const [actualisation, setActualisation] = useState(false);
+  // Compte dont la liste n'a pas pu être lue (jeton refusé) : dit sous le bouton,
+  // sinon le menu garde sans rien dire une liste ancienne (nouveaux modèles absents).
+  const erreursCatalogue = useErreursCatalogue();
+  const avis = useMemo(
+    () =>
+      avisCatalogue(erreursCatalogue, (p) => {
+        const entree = modeles.find((m) => m.provider === p);
+        return entree ? titreFournisseur(p, entree) : titreGroupeModele(p);
+      }),
+    [erreursCatalogue, modeles, titreFournisseur],
+  );
   const actualiser = () => {
     if (actualisation) return;
     setActualisation(true);
@@ -211,6 +224,11 @@ export function MenuModeles({ modeles, choisi, ancre, titreFournisseur, iconeFou
           <span>{actualisation ? "Actualisation…" : "Actualiser la liste"}</span>
         </span>
       </button>
+      {avis.map((a) => (
+        <div key={a.provider} className="composer__popover-vide" role="note" data-avis-catalogue={a.provider}>
+          {a.texte}
+        </div>
+      ))}
     </div>
   );
 }

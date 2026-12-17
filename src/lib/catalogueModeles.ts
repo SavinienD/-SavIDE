@@ -1,6 +1,6 @@
-// catalogue des fournisseurs intégrés : la liste en dur (MODELS) est complétée
+// Catalogue des fournisseurs intégrés : la liste en dur (MODELS) est complétée
 // par les modèles que l'API du fournisseur annonce (GET /v1/models avec le compte connecté ou la
-// clé), relue au démarrage puis une fois par jour par le moteur (commande `catalogue_modeles`).
+// clé), relue à chaque démarrage, à chaque connexion et par « Actualiser » (commande `catalogue_modeles`).
 // Sans doublon : un modèle déjà connu garde ses réglages ; une version datée d'un modèle connu
 // (claude-opus-5-5-20261001, gpt-6-sol-2026-10-01) n'est pas ajoutée. Partie pure testée par
 // tests/catalogueModeles.test.cjs.
@@ -27,7 +27,38 @@ export type CatalogueDecouvert = {
   fetchedAtMs?: number | null;
   fournisseurs?: Record<string, readonly ModeleDecouvert[]>;
   modeles?: Record<string, readonly ModeleCatalogue[]>;
+  /** Fournisseurs dont la dernière lecture a échoué (message du moteur). */
+  erreurs?: Record<string, string>;
 };
+
+// Liste relue à chaque démarrage, à chaque connexion d'un compte, par
+// « Actualiser », et vite après une panne réseau ; un compte refusé est signalé dans le menu.
+/** Délai avant un nouvel essai après une panne réseau (PC qui sort de veille). */
+export const NOUVEL_ESSAI_RESEAU_MS = 120_000;
+/** Essais rapprochés au plus, ensuite la relecture horaire. */
+export const ESSAIS_RESEAU_MAX = 5;
+
+/** Panne réseau (rien n'a répondu), même règle que le moteur (`erreur_reseau`). */
+export function erreurReseau(erreur: string): boolean {
+  return /error sending request|timed out|timeout|dns error|connection refused|connection reset|connect error/i.test(erreur);
+}
+
+/** Délai du prochain essai rapproché (ms), ou null : aucune panne réseau, ou trop d'essais déjà. */
+export function nouvelEssaiApres(erreurs: Record<string, string> | null | undefined, essais: number): number | null {
+  const reseau = Object.values(erreurs ?? {}).some(erreurReseau);
+  return reseau && essais < ESSAIS_RESEAU_MAX ? NOUVEL_ESSAI_RESEAU_MS : null;
+}
+
+/** Comptes dont la liste n'a pas pu être lue faute d'accès (jeton refusé ou expiré) : un avis par
+ *  fournisseur dans le menu des modèles. Les pannes réseau passent sous silence (nouvel essai). */
+export function avisCatalogue(
+  erreurs: Record<string, string> | null | undefined,
+  titre: (provider: string) => string,
+): { provider: string; texte: string }[] {
+  return Object.entries(erreurs ?? {})
+    .filter(([, e]) => !erreurReseau(e) && /auth|401|403|unauthori[sz]ed|forbidden|refresh|expired|invalid_grant|token/i.test(e))
+    .map(([provider]) => ({ provider, texte: `${titre(provider)} : compte à reconnecter pour lire ses modèles` }));
+}
 
 /** Fournisseurs intégrés dont le catalogue est complété. */
 export const FOURNISSEURS_CATALOGUE = ["anthropic", "openai"] as const;
