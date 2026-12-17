@@ -46,8 +46,8 @@ test("nom court : nom enregistré, sinon dernier segment (Windows, Linux, \\\\?\
   assert.equal(N.nomCourtDossier({ path: "C:\\Users\\S\\Documents\\Clients\\cabinet-martin", name: "cabinet-martin" }), "cabinet-martin");
   assert.equal(N.nomCourtDossier({ path: "C:\\Users\\S\\Documents\\Clients\\atelier-durand", name: "" }), "atelier-durand");
   assert.equal(N.nomCourtDossier({ path: "C:\\Users\\S\\projet", name: "C:\\Users\\S\\projet" }), "projet");
-  assert.equal(N.nomCourtDossier({ path: "\\\\?\\C:\\Users\\S\\prime agent\\" }), "prime agent");
-  assert.equal(N.nomCourtDossier({ path: "/home/agent/projets/atelier/" }), "atelier");
+  assert.equal(N.nomCourtDossier({ path: "\\\\?\\C:\\Users\\S\\mes documents\\" }), "mes documents");
+  assert.equal(N.nomCourtDossier({ path: "/home/user/projets/atelier/" }), "atelier");
   assert.equal(N.nomCourtDossier({ path: "axe-cloud://espace/work/site" }), "site");
   assert.equal(N.nomCourtDossier({ path: "" }), "Sans dossier");
   assert.equal(N.cheminAffiche("\\\\?\\C:\\Users\\S\\x"), "C:\\Users\\S\\x");
