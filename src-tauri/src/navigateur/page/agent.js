@@ -5,7 +5,7 @@
 (function () {
   "use strict";
   var CLE = "__axecodeNavigateur";
-  var VERSION = 1;
+  var VERSION = 2;
   var w = window;
   if (w[CLE] && w[CLE].version === VERSION) return;
 
@@ -292,12 +292,51 @@
     };
   }
 
-  function element(ref) {
-    var el = etat.refs.get(String(ref));
-    if (!el || !el.isConnected) {
-      throw new Error("élément " + ref + " introuvable : relisez la page avec lire()");
+  // Cible d'une action : référence « e3 » de la dernière lecture, sinon sélecteur CSS
+  // (premier élément visible), sinon nom d'un élément interactif (égal, puis contenu ;
+  // sans casse). Les deux derniers permettent d'agir sans relire la page (etapes).
+  function chercher(cible) {
+    etat.styles = new Map();
+    var liste = null;
+    try {
+      liste = document.querySelectorAll(cible);
+    } catch (e) {
+      liste = null;
     }
-    return el;
+    var i;
+    if (liste) {
+      for (i = 0; i < liste.length; i += 1) if (visible(liste[i])) return liste[i];
+    }
+    var voulu = court(cible, 200).toLowerCase();
+    if (!voulu) return null;
+    var tous = document.body ? document.body.querySelectorAll("*") : [];
+    var partiel = null;
+    for (i = 0; i < tous.length; i += 1) {
+      var el = tous[i];
+      if (!interactif(el) || !visible(el)) continue;
+      var n = court(nom(el), 200).toLowerCase();
+      if (!n) continue;
+      if (n === voulu) return el;
+      if (!partiel && n.indexOf(voulu) >= 0) partiel = el;
+    }
+    return partiel;
+  }
+
+  function element(ref) {
+    var cible = String(ref == null ? "" : ref).trim();
+    if (/^e\d+$/.test(cible)) {
+      var el = etat.refs.get(cible);
+      if (!el || !el.isConnected) {
+        throw new Error("élément " + cible + " introuvable : relisez la page avec lire()");
+      }
+      return el;
+    }
+    var trouve = cible ? chercher(cible) : null;
+    if (!trouve) {
+      throw new Error("élément « " + court(cible, 80) + " » introuvable (référence, sélecteur CSS ou nom) : relisez la page avec lire()");
+    }
+    refDe(trouve);
+    return trouve;
   }
 
   function evenementSouris(el, type, x, y) {
