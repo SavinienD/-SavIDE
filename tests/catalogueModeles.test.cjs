@@ -161,3 +161,70 @@ test("panne réseau ou moteur ancien : sans liste calculée, le repli (et l'anci
   assert.deepEqual(C.completerCatalogue(base, { modeles: {} }), base);
   assert.deepEqual(C.completerCatalogue(base, { modeles: { openai: [] } }), base);
 });
+
+// Modèles nouveaux visibles sans nouvelle version de l'appli.
+test("modèle annoncé par le compte mais inconnu de la liste en dur : proposé tel que le moteur le calcule", () => {
+  const out = C.completerCatalogue(base, {
+    modeles: {
+      openai: [
+        cat("gpt-6.3-astra", { label: "GPT-6.3 Astra", defaut: true }),
+        cat("gpt-6.2-sol", { label: "GPT-6.2 Sol" }),
+        cat("gpt-6.6-luna", { label: "GPT-6.6 Luna", reflexion: ["low", "medium", "high", "xhigh", "max"], reflexionDefaut: "medium" }),
+        cat("gpt-6-luna", { label: "GPT-6 Luna", masque: true }),
+      ],
+    },
+  });
+  const openai = out.filter((m) => m.provider === "openai");
+  assert.deepEqual(openai.map((m) => m.value), ["openai:gpt-6.3-astra", "openai:gpt-6.2-sol", "openai:gpt-6.6-luna", "openai:gpt-6-luna"]);
+  const luna = openai.find((m) => m.value === "openai:gpt-6.6-luna");
+  assert.equal(luna.label, "GPT-6.6 Luna");
+  assert.deepEqual(luna.thinking, ["low", "medium", "high", "xhigh", "max"]);
+  assert.equal(luna.defaultThinking, "medium");
+  assert.equal(luna.supportsFast, true);
+  assert.ok(!luna.masque);
+  assert.ok(!openai.some((m) => m.value === "openai:gpt-6.1-terra"), "liste du compte, pas la liste en dur");
+});
+
+test("Sol et Luna visibles, nouveaux Claude et Google aussi", () => {
+  const out = C.completerCatalogue(base, {
+    modeles: {
+      anthropic: [cat("claude-opus-6-1", { label: "Opus 6.1", defaut: true }), cat("claude-opus-5-5", { label: "Opus 5.5", masque: true })],
+      openai: [cat("gpt-6.3-astra", { defaut: true }), cat("gpt-6.2-sol"), cat("gpt-6.1-terra"), cat("gpt-6-luna")],
+      google: [cat("gemini-5-flash", { label: "Gemini 5 Flash", defaut: true })],
+    },
+  });
+  const visibles = out.filter((m) => !m.masque).map((m) => m.value);
+  for (const v of ["openai:gpt-6.2-sol", "openai:gpt-6-luna", "anthropic:claude-opus-6-1", "google:gemini-5-flash"]) {
+    assert.ok(visibles.includes(v), v);
+  }
+  assert.ok(!visibles.includes("google:gemini-3.8-flash"), "Google : la liste du compte remplace le repli");
+});
+
+test("actualisation : nouvel essai rapproché après une panne réseau, jamais après un refus du compte", () => {
+  const reseau = { openai: "network error: openai oauth refresh failed: error sending request for url (https://auth.openai.com/oauth/token)" };
+  const refus = { openai: "auth error: openai oauth refresh failed with 401 Unauthorized: invalid_refresh_token" };
+  assert.equal(C.nouvelEssaiApres(reseau, 0), C.NOUVEL_ESSAI_RESEAU_MS);
+  assert.equal(C.nouvelEssaiApres(reseau, C.ESSAIS_RESEAU_MAX), null, "au plus cinq essais rapprochés");
+  assert.equal(C.nouvelEssaiApres(refus, 0), null);
+  assert.equal(C.nouvelEssaiApres({}, 0), null);
+  assert.equal(C.nouvelEssaiApres(undefined, 0), null);
+});
+
+test("avis du menu : compte à reconnecter, rien pour une panne réseau", () => {
+  const titre = (p) => ({ openai: "ChatGPT", anthropic: "Claude" })[p] ?? p;
+  assert.deepEqual(
+    C.avisCatalogue({ openai: "auth error: openai oauth refresh failed with 401 Unauthorized", anthropic: "network error: model list failed: error sending request" }, titre),
+    [{ provider: "openai", texte: "ChatGPT\u00a0: compte à reconnecter pour lire ses modèles" }],
+  );
+  assert.deepEqual(C.avisCatalogue({ google: "models HTTP 403 Forbidden: PERMISSION_DENIED" }, titre).map((a) => a.provider), ["google"]);
+  assert.deepEqual(C.avisCatalogue(null, titre), []);
+});
+
+test("hook : lecture forcée au démarrage, à la connexion, au retour du réseau ; Actualiser relit aussi les détails", () => {
+  const src = fs.readFileSync(path.resolve(__dirname, "../src/lib/useCatalogueModeles.ts"), "utf8");
+  assert.match(src, /invoke<CatalogueDecouvert>\("catalogue_modeles", \{ forcer, details \}\)/);
+  assert.match(src, /if \(minuterie === null\) \{\s*void relireForce\(\);/, "démarrage : lecture forcée");
+  assert.match(src, /addEventListener\(PROVIDERS_CHANGED_EVENT, \(\) => void relireForce\(\)\)/, "connexion d'un compte");
+  assert.match(src, /addEventListener\("online", \(\) => void relireForce\(\)\)/, "retour du réseau");
+  assert.match(src, /export async function actualiserCatalogue\(\): Promise<void> \{\s*await relireForce\(true\);/);
+});

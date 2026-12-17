@@ -779,7 +779,7 @@ impl RemoteRuntime {
                 };
                 // Liste des comptes connectés (même calcul que le choix du modèle
                 // du PC : anciens masqués, défaut en tête) ; le téléphone garde sa liste de repli sinon.
-                let catalogue = crate::catalogue::catalogue_modeles(None)
+                let catalogue = crate::catalogue::catalogue_modeles(None, None)
                     .await
                     .map(|c| c.modeles)
                     .unwrap_or_default();
