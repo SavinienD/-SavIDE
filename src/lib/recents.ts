@@ -43,6 +43,12 @@ export function removeRecent(path: string): RecentWorkspace[] {
   } catch {
     // ignore quota errors
   }
+  // Un navigateur par dossier : celui de ce dossier se ferme (navigateurApi l'écoute).
+  try {
+    window.dispatchEvent(new CustomEvent("axecode:dossier-retire", { detail: { chemin: path } }));
+  } catch {
+    /* hors de l'appli (tests) */
+  }
   return next;
 }
 

@@ -1,7 +1,18 @@
-//! État partagé des navigateurs et événements vers l'interface. Chaque fenêtre de l'appli
-//! a une liste d'onglets (ordre, onglet actif) ; chaque onglet a son état de page et, une
-//! fois affiché ou piloté, sa vue web (`vue.rs`). Une page est repérée par sa clé
-//! `cle(fenetre, onglet)`. Lisible depuis n'importe quel fil.
+//! État partagé des navigateurs et événements vers l'interface. Un navigateur par dossier
+//! (17/12/2026) : dans chaque fenêtre de l'appli, chaque dossier a SA liste d'onglets (ordre,
+//! onglet actif) ; chaque onglet a son état de page et, une fois affiché ou piloté, sa vue web
+//! (`vue.rs`). Changer de dossier cache les vues de l'ancien (elles gardent leur page) et
+//! montre celles du nouveau ; un dossier fermé (ou sorti des `MAX_DOSSIERS_VIVANTS` derniers
+//! affichés) perd ses vues mais garde ses adresses.
+//!
+//! Identifiant d'une vue (stable, documenté pour le pilotage) : `cle(fenetre, onglet)`. Les ids
+//! d'onglet (« o1 », « o2 »…) ne sont jamais réutilisés dans une fenêtre, tous dossiers
+//! confondus : un onglet appartient à UN dossier toute sa vie (`EtatPage::espace`), sa clé ne
+//! change pas quand on change de dossier. Une « cible » (`cible(fenetre, dossier)`) désigne le
+//! navigateur d'un dossier précis (l'agent de ce dossier, même si la fenêtre en montre un
+//! autre) ; un simple nom de fenêtre désigne le navigateur du dossier affiché dedans. Toutes
+//! les fonctions qui prennent `fenetre` acceptent l'un ou l'autre. Lisible depuis n'importe
+//! quel fil.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,15 +27,36 @@ pub(crate) const EVENEMENT_CHOIX: &str = "navigateur://choix";
 pub(crate) const EVENEMENT_DEMANDE: &str = "navigateur://demande";
 pub(crate) const EVENEMENT_TELECHARGEMENT: &str = "navigateur://telechargement";
 
-/// Nombre d'onglets au plus par fenêtre (une vue web chacun).
+/// Nombre d'onglets au plus par navigateur (dossier) ; une vue web chacun.
 pub(crate) const MAX_ONGLETS: usize = 30;
+
+/// Dossiers d'une fenêtre dont les vues restent vivantes (cachées) : au-delà, celles du
+/// dossier affiché le moins récemment sont détruites (ses adresses restent, rechargées au retour).
+pub(crate) const MAX_DOSSIERS_VIVANTS: usize = 6;
 
 /// Séparateur de la clé d'une page (fenêtre, onglet) : absent des libellés et des ids.
 const SEP: char = '\u{1f}';
 
-/// Clé d'une page : fenêtre de l'appli + identifiant de l'onglet.
+/// Séparateur d'une cible (fenêtre, dossier) : absent des libellés de fenêtre.
+const SEP_DOSSIER: char = '\u{1e}';
+
+/// Clé d'une page (identifiant de sa vue) : fenêtre de l'appli + identifiant de l'onglet.
+/// `fenetre` peut être une cible : seule la fenêtre compte.
 pub(crate) fn cle(fenetre: &str, onglet: &str) -> String {
-    format!("{fenetre}{SEP}{onglet}")
+    format!("{}{SEP}{onglet}", decouper(fenetre).0)
+}
+
+/// Cible : le navigateur du dossier `espace` dans la fenêtre `fenetre`.
+pub(crate) fn cible(fenetre: &str, espace: &str) -> String {
+    format!("{}{SEP_DOSSIER}{espace}", decouper(fenetre).0)
+}
+
+/// (fenêtre, dossier visé s'il est donné) d'une cible ou d'un nom de fenêtre.
+pub(crate) fn decouper(cible: &str) -> (&str, Option<&str>) {
+    match cible.split_once(SEP_DOSSIER) {
+        Some((f, e)) => (f, Some(e)),
+        None => (cible, None),
+    }
 }
 
 /// (fenêtre, onglet) d'une clé.
@@ -38,6 +70,8 @@ pub(crate) fn separer(cle: &str) -> (&str, &str) {
 pub(crate) struct EtatPage {
     pub(crate) fenetre: String,
     pub(crate) onglet: String,
+    /// Dossier dont l'onglet fait partie (vide : inconnu).
+    pub(crate) espace: String,
     pub(crate) ouvert: bool,
     pub(crate) url: String,
     pub(crate) titre: String,
@@ -56,17 +90,19 @@ pub(crate) struct EtatPage {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ListeOnglets {
     pub(crate) fenetre: String,
+    /// Dossier de ce navigateur : l'interface ignore la liste d'un autre dossier.
+    pub(crate) espace: String,
     pub(crate) actif: Option<String>,
     pub(crate) onglets: Vec<EtatPage>,
 }
 
-/// Ordre et onglet actif d'une fenêtre (logique pure, testée sans appli).
+/// Ordre et onglet actif du navigateur d'un dossier (logique pure, testée sans appli).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Onglets {
     pub(crate) ordre: Vec<String>,
     pub(crate) actif: Option<String>,
     compteur: u64,
-    /// Dossier dont ces onglets viennent (restauration par dossier).
+    /// Dossier de ces onglets (tel que donné la première fois).
     pub(crate) espace: String,
 }
 
@@ -123,12 +159,61 @@ impl Onglets {
 struct Registre {
     /// Clé (fenêtre, onglet) → état de la page.
     pages: HashMap<String, EtatPage>,
-    /// Fenêtre → ses onglets.
+    /// Navigateur (`cle_nav(fenêtre, dossier)`) → ses onglets.
     onglets: HashMap<String, Onglets>,
-    /// Fenêtre de l'appli → dossier ouvert dedans (pour l'agent de ce dossier).
+    /// Fenêtre de l'appli → dossier affiché dedans.
     espaces: HashMap<String, String>,
+    /// Fenêtre → dernier numéro d'onglet donné (ids jamais réutilisés dans la fenêtre).
+    compteurs: HashMap<String, u64>,
+    /// Fenêtre → navigateurs, du moins au plus récemment affiché.
+    recents: HashMap<String, Vec<String>>,
     /// Téléchargements en cours : URL → fichier choisi.
     telechargements: HashMap<String, PathBuf>,
+}
+
+/// Chemin de dossier comparable (séparateurs, préfixe \\?\, casse sous Windows).
+fn norme(espace: &str) -> String {
+    let s = espace.trim().replace('\\', "/");
+    let s = s.trim_start_matches("//?/").trim_end_matches('/').to_string();
+    if cfg!(windows) || s.chars().nth(1) == Some(':') { s.to_lowercase() } else { s }
+}
+
+/// Clé interne du navigateur d'un dossier dans une fenêtre.
+fn cle_nav(fenetre: &str, espace: &str) -> String {
+    format!("{fenetre}{SEP_DOSSIER}{}", norme(espace))
+}
+
+/// (fenêtre, dossier, clé du navigateur) d'une cible ; sans dossier : celui affiché.
+fn resoudre(r: &Registre, cible: &str) -> (String, String, String) {
+    let (fenetre, espace) = decouper(cible);
+    let espace = espace.map(str::to_string).or_else(|| r.espaces.get(fenetre).cloned()).unwrap_or_default();
+    let nav = cle_nav(fenetre, &espace);
+    (fenetre.to_string(), espace, nav)
+}
+
+/// Ajoute un onglet au navigateur `nav` de `fenetre` avec un id neuf pour la fenêtre.
+fn ajouter_dans(r: &mut Registre, fenetre: &str, nav: &str, apres: Option<&str>, activer: bool) -> String {
+    let dernier = r.compteurs.entry(fenetre.to_string()).or_insert(0);
+    let o = r.onglets.entry(nav.to_string()).or_default();
+    o.compteur = o.compteur.max(*dernier);
+    let id = o.ajouter(apres, activer);
+    *dernier = o.compteur;
+    id
+}
+
+/// Le navigateur `nav` de `fenetre` vient d'être affiché : il passe en tête des récents ;
+/// rend les navigateurs de trop (les plus anciens), dont les vues sont à détruire.
+fn noter_recent(r: &mut Registre, fenetre: &str, nav: &str) -> Vec<String> {
+    let liste = r.recents.entry(fenetre.to_string()).or_default();
+    liste.retain(|n| n != nav);
+    liste.push(nav.to_string());
+    let trop = liste.len().saturating_sub(MAX_DOSSIERS_VIVANTS);
+    liste.drain(..trop).collect()
+}
+
+/// Clés des pages d'un navigateur (dans l'ordre de sa barre).
+fn cles_de_nav(r: &Registre, fenetre: &str, nav: &str) -> Vec<String> {
+    r.onglets.get(nav).map(|o| o.ordre.iter().map(|id| cle(fenetre, id)).collect()).unwrap_or_default()
 }
 
 fn registre() -> &'static Mutex<Registre> {
@@ -145,12 +230,14 @@ fn page_neuve(fenetre: &str, onglet: &str) -> EtatPage {
     EtatPage { fenetre: fenetre.into(), onglet: onglet.into(), ..Default::default() }
 }
 
-fn liste_de(r: &Registre, fenetre: &str) -> ListeOnglets {
-    let o = r.onglets.get(fenetre).cloned().unwrap_or_default();
+fn liste_de(r: &Registre, cible: &str) -> ListeOnglets {
+    let (fenetre, espace, nav) = resoudre(r, cible);
+    let o = r.onglets.get(&nav).cloned().unwrap_or_default();
     ListeOnglets {
-        fenetre: fenetre.into(),
+        espace: if o.espace.is_empty() { espace } else { o.espace.clone() },
         actif: o.actif.clone(),
-        onglets: o.ordre.iter().map(|id| r.pages.get(&cle(fenetre, id)).cloned().unwrap_or_else(|| page_neuve(fenetre, id))).collect(),
+        onglets: o.ordre.iter().map(|id| r.pages.get(&cle(&fenetre, id)).cloned().unwrap_or_else(|| page_neuve(&fenetre, id))).collect(),
+        fenetre,
     }
 }
 
@@ -160,21 +247,55 @@ pub(crate) fn lire(cle_page: &str) -> EtatPage {
     avec(|r| r.pages.get(cle_page).cloned()).unwrap_or_else(|| page_neuve(fenetre, onglet))
 }
 
-/// Les onglets d'une fenêtre (ordre de la barre).
+/// Les onglets d'un navigateur (ordre de la barre).
 pub(crate) fn liste(fenetre: &str) -> ListeOnglets {
     avec(|r| liste_de(r, fenetre))
 }
 
-/// Onglet actif d'une fenêtre, s'il y en a un.
+/// Onglet actif d'un navigateur, s'il y en a un.
 pub(crate) fn actif(fenetre: &str) -> Option<String> {
-    avec(|r| r.onglets.get(fenetre).and_then(|o| o.actif.clone()))
+    avec(|r| {
+        let nav = resoudre(r, fenetre).2;
+        r.onglets.get(&nav).and_then(|o| o.actif.clone())
+    })
 }
 
+/// L'onglet existe dans ce navigateur (pas dans celui d'un autre dossier).
 pub(crate) fn existe(fenetre: &str, onglet: &str) -> bool {
-    avec(|r| r.onglets.get(fenetre).is_some_and(|o| o.contient(onglet)))
+    avec(|r| {
+        let nav = resoudre(r, fenetre).2;
+        r.onglets.get(&nav).is_some_and(|o| o.contient(onglet))
+    })
 }
 
-/// Diffuse la liste des onglets d'une fenêtre (barre d'onglets de l'interface).
+/// Clés des pages d'un navigateur (identifiants de leurs vues).
+pub(crate) fn cles_du_navigateur(fenetre: &str) -> Vec<String> {
+    avec(|r| {
+        let (f, _, nav) = resoudre(r, fenetre);
+        cles_de_nav(r, &f, &nav)
+    })
+}
+
+/// Cible du navigateur dont fait partie la page `cle_page` (son dossier, s'il est connu).
+pub(crate) fn cible_de_page(cle_page: &str) -> String {
+    let (fenetre, _) = separer(cle_page);
+    let espace = avec(|r| r.pages.get(cle_page).map(|p| p.espace.clone())).unwrap_or_default();
+    if espace.is_empty() { fenetre.to_string() } else { cible(fenetre, &espace) }
+}
+
+/// Le navigateur visé est celui du dossier affiché dans sa fenêtre (dossier inconnu : oui).
+pub(crate) fn est_affiche(fenetre: &str) -> bool {
+    avec(|r| {
+        let (f, espace) = decouper(fenetre);
+        match (espace, r.espaces.get(f)) {
+            (Some(e), Some(courant)) => norme(e) == norme(courant),
+            _ => true,
+        }
+    })
+}
+
+/// Diffuse la liste des onglets d'un navigateur (barre d'onglets de l'interface, qui
+/// ignore celle d'un autre dossier que le sien).
 pub(crate) fn diffuser(app: &AppHandle, fenetre: &str) -> ListeOnglets {
     let l = liste(fenetre);
     let _ = app.emit(EVENEMENT_ONGLETS, &l);
@@ -193,20 +314,21 @@ pub(crate) fn changer(app: &AppHandle, cle_page: &str, f: impl FnOnce(&mut EtatP
     etat
 }
 
-/// Nouvel onglet dans `fenetre` (adresse `url`, vue pas encore créée) ; rend son id, ou
-/// une erreur au-delà de `MAX_ONGLETS`.
+/// Nouvel onglet dans le navigateur `fenetre` (adresse `url`, vue pas encore créée) ; rend
+/// son id, ou une erreur au-delà de `MAX_ONGLETS`.
 pub(crate) fn ajouter(fenetre: &str, url: &str, apres: Option<&str>, activer: bool) -> Result<String, String> {
     avec(|r| {
-        let espace = r.espaces.get(fenetre).cloned().unwrap_or_default();
-        let o = r.onglets.entry(fenetre.to_string()).or_default();
+        let (f, espace, nav) = resoudre(r, fenetre);
+        let o = r.onglets.entry(nav.clone()).or_default();
         if o.espace.is_empty() {
             o.espace = espace;
         }
+        let espace = o.espace.clone();
         if o.ordre.len() >= MAX_ONGLETS {
             return Err(format!("{MAX_ONGLETS} onglets au plus : fermez-en un"));
         }
-        let id = o.ajouter(apres, activer);
-        r.pages.insert(cle(fenetre, &id), EtatPage { url: url.into(), ..page_neuve(fenetre, &id) });
+        let id = ajouter_dans(r, &f, &nav, apres, activer);
+        r.pages.insert(cle(&f, &id), EtatPage { url: url.into(), espace, ..page_neuve(&f, &id) });
         Ok(id)
     })
 }
@@ -220,62 +342,103 @@ pub(crate) fn actif_ou_cree(fenetre: &str) -> Result<String, String> {
 }
 
 pub(crate) fn activer(fenetre: &str, onglet: &str) -> Result<(), String> {
-    avec(|r| r.onglets.get_mut(fenetre).is_some_and(|o| o.activer(onglet)))
-        .then_some(())
-        .ok_or_else(|| introuvable(onglet))
+    avec(|r| {
+        let nav = resoudre(r, fenetre).2;
+        r.onglets.get_mut(&nav).is_some_and(|o| o.activer(onglet))
+    })
+    .then_some(())
+    .ok_or_else(|| introuvable(onglet))
 }
 
-/// Retire un onglet (son état compris) ; rend vrai s'il existait.
+/// Retire un onglet de ce navigateur (son état compris) ; rend vrai s'il existait.
 pub(crate) fn retirer(fenetre: &str, onglet: &str) -> bool {
     avec(|r| {
-        r.pages.remove(&cle(fenetre, onglet));
-        r.onglets.get_mut(fenetre).is_some_and(|o| o.retirer(onglet))
+        let (f, _, nav) = resoudre(r, fenetre);
+        let ok = r.onglets.get_mut(&nav).is_some_and(|o| o.retirer(onglet));
+        if ok {
+            r.pages.remove(&cle(&f, onglet));
+        }
+        ok
     })
 }
 
 pub(crate) fn voisin(fenetre: &str, sens: i32) -> Option<String> {
-    avec(|r| r.onglets.get(fenetre).and_then(|o| o.voisin(sens)))
+    avec(|r| {
+        let nav = resoudre(r, fenetre).2;
+        r.onglets.get(&nav).and_then(|o| o.voisin(sens))
+    })
 }
 
 pub(crate) fn introuvable(onglet: &str) -> String {
     format!("onglet « {onglet} » introuvable : voir navigateur.onglets()")
 }
 
-/// Onglets d'un dossier rouverts dans `fenetre` (adresses seulement). Si la fenêtre a
-/// déjà les onglets de ce dossier, rien ne change et `None` est rendu ; sinon les
-/// anciens onglets sont retirés et leurs clés rendues (leurs vues sont à détruire).
-pub(crate) fn restaurer(fenetre: &str, espace: &str, urls: &[String], actif: usize) -> Option<Vec<String>> {
+/// Ce que l'affichage d'un dossier demande aux vues (`restaurer`).
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Bascule {
+    /// Vues du dossier quitté : à cacher (elles gardent leur page).
+    pub(crate) cacher: Vec<String>,
+    /// Vues des dossiers sortis des `MAX_DOSSIERS_VIVANTS` derniers affichés : à détruire.
+    pub(crate) detruire: Vec<String>,
+}
+
+/// Le dossier `espace` est affiché dans `fenetre`. Son navigateur reprend tel quel s'il
+/// existe déjà (vues vivantes, pages intactes) ; sinon ses onglets gardés sont rouverts
+/// (adresses seulement, vues créées à l'affichage). Le navigateur du dossier quitté reste,
+/// caché.
+pub(crate) fn restaurer(fenetre: &str, espace: &str, urls: &[String], actif: usize) -> Bascule {
+    let fenetre = decouper(fenetre).0;
     avec(|r| {
-        let deja = r.onglets.get(fenetre).is_some_and(|o| !o.ordre.is_empty() && meme_dossier(&o.espace, espace));
-        if deja {
-            return None;
+        let quitte = r.espaces.get(fenetre).filter(|e| norme(e) != norme(espace)).map(|e| cle_nav(fenetre, e));
+        if !espace.trim().is_empty() {
+            r.espaces.insert(fenetre.to_string(), espace.trim().to_string());
         }
-        let anciens: Vec<String> = r.onglets.remove(fenetre).map(|o| o.ordre).unwrap_or_default();
-        let cles: Vec<String> = anciens.iter().map(|id| cle(fenetre, id)).collect();
-        for c in &cles {
-            r.pages.remove(c);
+        let nav = cle_nav(fenetre, espace);
+        let vide = r.onglets.get(&nav).is_none_or(|o| o.ordre.is_empty());
+        if vide {
+            let o = r.onglets.entry(nav.clone()).or_default();
+            o.espace = espace.trim().to_string();
+            let mut ids = Vec::new();
+            for url in urls.iter().filter(|u| !u.trim().is_empty()).take(MAX_ONGLETS) {
+                let id = ajouter_dans(r, fenetre, &nav, None, false);
+                r.pages.insert(cle(fenetre, &id), EtatPage { url: url.clone(), espace: espace.trim().to_string(), ..page_neuve(fenetre, &id) });
+                ids.push(id);
+            }
+            if let Some(id) = ids.get(actif.min(ids.len().saturating_sub(1))) {
+                if let Some(o) = r.onglets.get_mut(&nav) {
+                    o.actif = Some(id.clone());
+                }
+            }
         }
-        let mut o = Onglets { espace: espace.to_string(), ..Default::default() };
-        let mut ids = Vec::new();
-        for url in urls.iter().filter(|u| !u.trim().is_empty()).take(MAX_ONGLETS) {
-            let id = o.ajouter(None, false);
-            r.pages.insert(cle(fenetre, &id), EtatPage { url: url.clone(), ..page_neuve(fenetre, &id) });
-            ids.push(id);
-        }
-        if let Some(id) = ids.get(actif.min(ids.len().saturating_sub(1))) {
-            o.actif = Some(id.clone());
-        }
-        r.onglets.insert(fenetre.to_string(), o);
-        Some(cles)
+        let cacher = quitte.map(|q| cles_de_nav(r, fenetre, &q)).unwrap_or_default();
+        let detruire = noter_recent(r, fenetre, &nav).iter().flat_map(|n| cles_de_nav(r, fenetre, n)).collect();
+        Bascule { cacher, detruire }
     })
 }
 
-/// Vue créée : page neuve (pas encore prête), ouverte.
+/// Dossier fermé : son navigateur disparaît (onglets et états) ; rend les clés de ses vues.
+pub(crate) fn fermer_dossier(fenetre: &str, espace: &str) -> Vec<String> {
+    let fenetre = decouper(fenetre).0;
+    avec(|r| {
+        let nav = cle_nav(fenetre, espace);
+        let cles = cles_de_nav(r, fenetre, &nav);
+        for c in &cles {
+            r.pages.remove(c);
+        }
+        r.onglets.remove(&nav);
+        if let Some(l) = r.recents.get_mut(fenetre) {
+            l.retain(|n| n != &nav);
+        }
+        cles
+    })
+}
+
+/// Vue créée : page neuve (pas encore prête), ouverte (son dossier ne change pas).
 pub(crate) fn vue_creee(app: &AppHandle, cle_page: &str, url: &str) -> EtatPage {
     let icone = lire(cle_page).icone;
     changer(app, cle_page, |e| {
-        let (fenetre, onglet) = (e.fenetre.clone(), e.onglet.clone());
-        *e = EtatPage { ouvert: true, url: url.into(), chargement: true, icone, ..page_neuve(&fenetre, &onglet) };
+        let (fenetre, onglet, espace) = (e.fenetre.clone(), e.onglet.clone(), e.espace.clone());
+        *e = EtatPage { ouvert: true, url: url.into(), chargement: true, icone, espace, ..page_neuve(&fenetre, &onglet) };
     })
 }
 
@@ -341,46 +504,53 @@ pub(crate) fn refus(app: &AppHandle, cle_page: &str, url: &str) {
     changer(app, cle_page, |e| e.refus = Some(court));
 }
 
+/// Note le dossier affiché dans la fenêtre s'il n'est pas encore connu (le changement de
+/// dossier passe par `restaurer`).
 pub(crate) fn noter_espace(fenetre: &str, espace: &str) {
     let espace = espace.trim();
     if espace.is_empty() {
         return;
     }
-    avec(|r| r.espaces.insert(fenetre.to_string(), espace.to_string()));
+    avec(|r| {
+        r.espaces.entry(fenetre.to_string()).or_insert_with(|| espace.to_string());
+    });
 }
 
-/// Fenêtre fermée : ses onglets et leurs états disparaissent.
+/// Fenêtre fermée : ses navigateurs, onglets et leurs états disparaissent.
 pub(crate) fn oublier_fenetre(fenetre: &str) {
+    let prefixe = format!("{fenetre}{SEP_DOSSIER}");
     avec(|r| {
         r.espaces.remove(fenetre);
-        r.onglets.remove(fenetre);
+        r.compteurs.remove(fenetre);
+        r.recents.remove(fenetre);
+        r.onglets.retain(|n, _| !n.starts_with(&prefixe));
         r.pages.retain(|c, _| separer(c).0 != fenetre);
     });
 }
 
 /// Compare deux chemins de dossier (séparateurs et casse sous Windows ignorés).
 pub(crate) fn meme_dossier(a: &str, b: &str) -> bool {
-    let propre = |s: &str| {
-        let s = s.trim().replace('\\', "/");
-        let s = s.trim_start_matches("//?/").trim_end_matches('/').to_string();
-        if cfg!(windows) || s.chars().nth(1) == Some(':') { s.to_lowercase() } else { s }
-    };
-    !a.trim().is_empty() && propre(a) == propre(b)
+    !a.trim().is_empty() && norme(a) == norme(b)
 }
 
-/// Fenêtre de l'appli à utiliser pour l'agent d'un dossier : celle qui a ce dossier,
-/// sinon une fenêtre qui a déjà un navigateur ouvert, sinon la première connue.
+/// Navigateur de l'agent d'un dossier : la cible `cible(fenêtre, dossier)` dans la fenêtre
+/// qui affiche ce dossier, sinon dans celle qui a déjà son navigateur, sinon dans une
+/// fenêtre qui a un navigateur ouvert, sinon la première connue (le navigateur du dossier y
+/// est créé, caché tant que le dossier n'est pas affiché). Agent sans dossier : le
+/// navigateur du dossier affiché.
 pub(crate) fn fenetre_pour(espace: &str, connues: &[String]) -> Option<String> {
     avec(|r| {
         let mut parmi: Vec<&String> = connues.iter().collect();
         parmi.sort();
-        parmi
+        let fenetre = parmi
             .iter()
             .find(|f| r.espaces.get(f.as_str()).is_some_and(|e| meme_dossier(e, espace)))
+            .or_else(|| parmi.iter().find(|f| !espace.trim().is_empty() && r.onglets.contains_key(&cle_nav(f.as_str(), espace))))
             .or_else(|| parmi.iter().find(|f| r.pages.values().any(|p| p.ouvert && &p.fenetre == **f)))
             .or_else(|| parmi.iter().find(|f| f.as_str() == "main"))
             .or_else(|| parmi.first())
-            .map(|f| f.to_string())
+            .map(|f| f.to_string())?;
+        Some(if espace.trim().is_empty() { fenetre } else { cible(&fenetre, espace.trim()) })
     })
 }
 
@@ -421,11 +591,14 @@ mod tests {
 
     #[test]
     fn choix_de_la_fenetre() {
-        noter_espace("axecode-window-test-1", "/srv/projet-a");
-        noter_espace("axecode-window-test-2", "/srv/projet-b");
+        restaurer("axecode-window-test-1", "/srv/projet-a", &[], 0);
+        restaurer("axecode-window-test-2", "/srv/projet-b", &[], 0);
         let connues = vec!["axecode-window-test-1".to_string(), "axecode-window-test-2".to_string()];
-        assert_eq!(fenetre_pour("/srv/projet-b/", &connues).as_deref(), Some("axecode-window-test-2"));
-        assert_eq!(fenetre_pour("/ailleurs", &connues).as_deref(), Some("axecode-window-test-1"));
+        let b = fenetre_pour("/srv/projet-b/", &connues).unwrap();
+        assert_eq!(decouper(&b), ("axecode-window-test-2", Some("/srv/projet-b/")), "le navigateur DU dossier de l'agent");
+        let ailleurs = fenetre_pour("/ailleurs", &connues).unwrap();
+        assert_eq!(decouper(&ailleurs), ("axecode-window-test-1", Some("/ailleurs")), "dossier non affiché : son navigateur, caché");
+        assert_eq!(fenetre_pour("", &connues).as_deref(), Some("axecode-window-test-1"), "sans dossier : celui affiché");
         assert_eq!(fenetre_pour("/ailleurs", &[]), None);
         oublier_fenetre("axecode-window-test-1");
         oublier_fenetre("axecode-window-test-2");
@@ -437,6 +610,9 @@ mod tests {
         assert_eq!(separer(&c), ("main", "o3"));
         assert_eq!(separer("main"), ("main", ""));
         assert_eq!(lire(&cle("fenetre-inconnue", "o9")).onglet, "o9");
+        assert_eq!(cle(&cible("main", "C:\\projet"), "o3"), c, "la clé d'une vue ne dépend pas du dossier");
+        assert_eq!(decouper(&cible("main", "/srv/a")), ("main", Some("/srv/a")));
+        assert_eq!(decouper("main"), ("main", None));
     }
 
     #[test]
@@ -467,36 +643,84 @@ mod tests {
     fn registre_des_onglets_et_restauration() {
         let f = "axecode-window-test-onglets";
         oublier_fenetre(f);
+        assert_eq!(restaurer(f, "/srv/a", &[], 0), Bascule::default());
         let premier = actif_ou_cree(f).unwrap();
         assert_eq!(actif_ou_cree(f).unwrap(), premier, "pas de doublon");
         let second = ajouter(f, "https://exemple.fr/", None, true).unwrap();
         assert_eq!(liste(f).actif.as_deref(), Some(second.as_str()));
         assert_eq!(lire(&cle(f, &second)).url, "https://exemple.fr/");
+        assert_eq!(lire(&cle(f, &second)).espace, "/srv/a");
         assert_eq!(voisin(f, 1).as_deref(), Some(premier.as_str()));
         activer(f, &premier).unwrap();
         assert!(activer(f, "o404").unwrap_err().contains("introuvable"));
         assert!(retirer(f, &premier));
         assert_eq!(actif(f).as_deref(), Some(second.as_str()));
+        assert_eq!(liste(f).espace, "/srv/a");
+    }
 
-        // Un autre dossier dans la même fenêtre : ses onglets remplacent les anciens.
+    #[test]
+    fn un_navigateur_par_dossier() {
+        let f = "axecode-window-test-dossiers";
+        oublier_fenetre(f);
+        restaurer(f, "/srv/a", &[], 0);
+        let a1 = ajouter(f, "https://exemple.fr/a", None, true).unwrap();
+
+        // Un autre dossier dans la même fenêtre : SON navigateur ; celui du premier reste, caché.
         let urls = vec!["http://localhost:5173/".to_string(), String::new(), "https://docs.rs/".to_string()];
-        let retires = restaurer(f, "/srv/b", &urls, 1).expect("remplacés");
-        assert_eq!(retires, vec![cle(f, &second)]);
+        let b = restaurer(f, "/srv/b", &urls, 1);
+        assert_eq!(b, Bascule { cacher: vec![cle(f, &a1)], detruire: vec![] }, "vue de /srv/a cachée, pas détruite");
         let l = liste(f);
+        assert_eq!(l.espace, "/srv/b");
         assert_eq!(l.onglets.iter().map(|p| p.url.as_str()).collect::<Vec<_>>(), ["http://localhost:5173/", "https://docs.rs/"]);
         assert_eq!(l.actif.as_deref(), Some(l.onglets[1].onglet.as_str()));
-        assert!(l.onglets.iter().all(|p| !p.ouvert), "vues créées à l'affichage seulement");
+        assert!(l.onglets.iter().all(|p| !p.ouvert && p.espace == "/srv/b"), "vues créées à l'affichage seulement");
+        assert!(l.onglets.iter().all(|p| p.onglet != a1), "ids jamais réutilisés dans la fenêtre");
+        assert!(!existe(f, &a1), "l'onglet de /srv/a n'est pas dans le navigateur affiché (/srv/b)");
+
+        // L'agent de /srv/a vise toujours son navigateur, même caché.
+        let ca = cible(f, "/srv/a/");
+        assert!(existe(&ca, &a1));
+        assert_eq!(actif(&ca).as_deref(), Some(a1.as_str()));
+        assert!(!est_affiche(&ca));
+        assert!(est_affiche(&cible(f, "/srv/b")));
+        assert!(est_affiche(f));
+        let agent = ajouter(&ca, "https://exemple.fr/agent", None, false).unwrap();
+        assert_eq!(cible_de_page(&cle(f, &agent)), cible(f, "/srv/a"));
+        assert_eq!(liste(f).onglets.len(), 2, "le navigateur affiché ne voit pas l'onglet de l'agent de /srv/a");
+        assert_eq!(cles_du_navigateur(&ca), vec![cle(f, &a1), cle(f, &agent)]);
+
+        // Retour au premier dossier : son navigateur tel quel (onglets, actif), rien de rouvert.
+        let retour = restaurer(f, "/srv/a", &["https://ignore.example/".to_string()], 0);
+        assert_eq!(retour.cacher.len(), 2, "les vues de /srv/b se cachent");
+        assert!(retour.detruire.is_empty());
+        let l = liste(f);
+        assert_eq!(l.onglets.iter().map(|p| p.onglet.clone()).collect::<Vec<_>>(), vec![a1.clone(), agent.clone()]);
+        assert_eq!(l.actif.as_deref(), Some(a1.as_str()));
         // Même dossier (interface rechargée) : rien ne change.
-        assert_eq!(restaurer(f, "/srv/b/", &[], 0), None);
-        assert_eq!(liste(f).onglets.len(), 2);
-        // Borne.
+        assert_eq!(restaurer(f, "/srv/a/", &[], 0), Bascule::default());
+
+        // Dossier fermé : son navigateur disparaît, ses vues sont à détruire.
+        assert_eq!(fermer_dossier(f, "/srv/b/").len(), 2);
+        assert!(liste(&cible(f, "/srv/b")).onglets.is_empty());
+
+        // Borne des dossiers vivants : le plus ancien perd ses vues, garde ses adresses.
+        for i in 0..MAX_DOSSIERS_VIVANTS - 1 {
+            assert!(restaurer(f, &format!("/srv/d{i}"), &["https://exemple.fr/".to_string()], 0).detruire.is_empty());
+        }
+        let trop = restaurer(f, "/srv/dernier", &["https://exemple.fr/".to_string()], 0);
+        assert_eq!(trop.detruire, vec![cle(f, &a1), cle(f, &agent)]);
+        assert_eq!(liste(&ca).onglets.len(), 2, "adresses gardées");
+
+        // Borne d'onglets par dossier.
         for _ in 0..MAX_ONGLETS {
             let _ = ajouter(f, "", None, false);
         }
         assert!(ajouter(f, "", None, false).is_err());
         assert_eq!(liste(f).onglets.len(), MAX_ONGLETS);
+        assert_eq!(liste(&ca).onglets.len(), 2, "la borne est par dossier");
         oublier_fenetre(f);
         assert!(liste(f).onglets.is_empty());
+        assert!(liste(&ca).onglets.is_empty());
     }
 
     #[test]

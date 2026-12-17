@@ -1257,3 +1257,18 @@ if (NAV_ONGLETS) SCENES.push({ ...NAV_ONGLETS, id: "navigateur-onglets-utiliser"
   cliquer: [".nav__onglet-nouveau", ".nav__onglets .nav__onglet:nth-child(2) .nav__onglet-fermer", ".nav__onglets .nav__onglet:first-child"],
   temoins: ["compte:.nav__onglets .nav__onglet=3", "sel:.nav__onglets .nav__onglet:first-child[data-actif='true']",
     "absent:.nav__onglet[title^='tauri']", "sel:.nav__onglet-nouveau"] });
+
+// 17/12/2026 — un navigateur par dossier : le dossier 2 a SON navigateur (un onglet, ouvert par
+// son agent) ; revenir au dossier 1 retrouve ses trois onglets.
+if (NAV_ONGLETS) {
+  const navParDossier = () => ({ ...NAV_ONGLETS.sim.navigateur,
+    parDossier: { [RECENTS_TROIS()[1].path]: [{ url: "https://espace-client.exemple.fr/factures", titre: "Factures — espace client" }] } });
+  const base = { sim: { ...NAV_ONGLETS.sim, ouvrirChemin: true, navigateur: navParDossier() },
+    stockage: () => ({ ...colonnes([ids(1)]), "axecode.recentWorkspaces": RECENTS_TROIS() }), pauseClics: 900 };
+  SCENES.push({ ...base, id: "navigateur-par-dossier", cliquer: [".barre-dossiers__btn[data-numero='2']"],
+    temoins: ["sel:.barre-dossiers__btn[data-numero='2'][aria-current='true']", "compte:.nav__onglets .nav__onglet=1",
+      "sel:.nav__onglet[title^='Factures']", "absent:.nav__onglet[title^='tauri']"] });
+  SCENES.push({ ...base, id: "navigateur-par-dossier-retour", cliquer: [".barre-dossiers__btn[data-numero='2']", ".barre-dossiers__btn[data-numero='1']"],
+    temoins: ["sel:.barre-dossiers__btn[data-numero='1'][aria-current='true']", "compte:.nav__onglets .nav__onglet=3",
+      "sel:.nav__onglet[title^='tauri']", "absent:.nav__onglet[title^='Factures']"] });
+}

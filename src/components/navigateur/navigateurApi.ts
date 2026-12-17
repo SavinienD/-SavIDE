@@ -8,6 +8,8 @@ export type EtatNavigateur = {
   fenetre: string;
   /** Identifiant de l'onglet (« o1 », « o2 »…), vide hors onglet. */
   onglet: string;
+  /** Dossier dont l'onglet fait partie (un navigateur par dossier). */
+  espace?: string;
   ouvert: boolean;
   url: string;
   titre: string;
@@ -34,8 +36,8 @@ export type ElementChoisi = {
   attributs: Record<string, string>;
 };
 
-/** Les onglets du navigateur d'une fenêtre, dans l'ordre de la barre. */
-export type ListeOnglets = { fenetre: string; actif: string | null; onglets: EtatNavigateur[] };
+/** Les onglets du navigateur d'un dossier (`espace`) dans une fenêtre, dans l'ordre de la barre. */
+export type ListeOnglets = { fenetre: string; espace?: string; actif: string | null; onglets: EtatNavigateur[] };
 
 export type PortOuvert = { port: number; adresse: string; pid: number; processus: string; url: string };
 
@@ -67,6 +69,8 @@ export const navigateurApi = {
   nouvelOnglet: (adresse?: string) => invoke<ListeOnglets>("navigateur_nouvel_onglet", { adresse: adresse ?? null }),
   changerOnglet: (onglet: string) => invoke<ListeOnglets>("navigateur_changer_onglet", { onglet }),
   fermerOnglet: (onglet: string) => invoke<ListeOnglets>("navigateur_fermer_onglet", { onglet }),
+  /** Dossier retiré de la liste : son navigateur se ferme (vues détruites). */
+  fermerDossier: (espace: string) => invoke<void>("navigateur_fermer_dossier", { espace }),
   placer: (espace: string, zone: Zone | null, onglet: string | null = null) => invoke<EtatNavigateur>("navigateur_placer", { espace, zone, onglet }),
   aller: (adresse: string, onglet: string | null = null) => invoke<string>("navigateur_aller", { adresse, onglet }),
   action: (action: ActionNavigateur, onglet: string | null = null) => invoke<void>("navigateur_action", { action, onglet }),
@@ -93,7 +97,7 @@ type Rappels = {
   onglets?: (liste: ListeOnglets) => void;
   choix?: (element: ElementChoisi) => void;
   /** L'agent a ouvert le navigateur : l'onglet doit s'afficher. */
-  demande?: () => void;
+  demande?: (charge: { fenetre: string; espace?: string }) => void;
   telechargement?: (t: { fichier: string; fini: boolean; ok: boolean }) => void;
 };
 
@@ -108,7 +112,7 @@ export function ecouterNavigateur(rappels: Rappels): () => void {
       ["navigateur://etat", (c: EtatNavigateur) => pour(c) && rappels.etat?.(c)],
       ["navigateur://onglets", (c: ListeOnglets) => pour(c) && rappels.onglets?.(c)],
       ["navigateur://choix", (c: { fenetre: string; element: ElementChoisi }) => pour(c) && rappels.choix?.(c.element)],
-      ["navigateur://demande", (c: { fenetre: string }) => pour(c) && rappels.demande?.()],
+      ["navigateur://demande", (c: { fenetre: string; espace?: string }) => pour(c) && rappels.demande?.(c)],
       ["navigateur://telechargement", (c: { fenetre: string; fichier: string; fini: boolean; ok: boolean }) => pour(c) && rappels.telechargement?.(c)],
     ];
     for (const [nom, f] of abonnements) {
@@ -125,4 +129,15 @@ export function ecouterNavigateur(rappels: Rappels): () => void {
     fini = true;
     for (const a of arrets.splice(0)) a();
   };
+}
+
+
+/** Un dossier retiré de la liste des dossiers (accueil) ferme son navigateur intégré
+ *  (lib/recents.ts : removeRecent). */
+export const EVENEMENT_DOSSIER_RETIRE = "axecode:dossier-retire";
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener(EVENEMENT_DOSSIER_RETIRE, (e) => {
+    const chemin = (e as CustomEvent<{ chemin?: string }>).detail?.chemin;
+    if (chemin) void navigateurApi.fermerDossier(chemin).catch(() => undefined);
+  });
 }

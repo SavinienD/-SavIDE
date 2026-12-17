@@ -10,7 +10,7 @@ import { infoBulle } from "../../axe/raccourcis";
 import type { OngletSpecial } from "../EditorPane";
 import { enregistrerOuvreur } from "./liens";
 import { ecouterNavigateur, LISTE_VIDE, navigateurApi, type ListeOnglets } from "./navigateurApi";
-import { dansNavigateur, lireOngletsSauves, majEtat, sauverOnglets, voisin, type ActionOnglet } from "./onglets";
+import { autreDossier, cleDossier, dansNavigateur, lireOngletsSauves, majEtat, sauverOnglets, voisin, type ActionOnglet } from "./onglets";
 import { OngletNavigateur, type OngletsNavigateur } from "./OngletNavigateur";
 import "./navigateur.css";
 
@@ -62,13 +62,32 @@ export function useOngletNavigateur(o: Options): OngletNavigateurIde {
   const dossierRef = useRef(o.workspacePath);
   dossierRef.current = o.workspacePath;
 
-  // Un fichier, les Réglages ou « À distance » passent devant : l'onglet Navigateur se retire.
-  const avant = useRef({ s: o.settingsActive, r: o.remoteActive, t: o.activeTabIndex });
+  // Un navigateur par dossier (17/12/2026) : chaque dossier a ses onglets et ses pages (côté
+  // appli), et l'onglet Navigateur (ouvert, affiché) est retenu pour chaque dossier. Changer
+  // de dossier sans démontage montre le navigateur du nouveau dossier (fermé s'il n'a jamais
+  // été ouvert) ; la barre d'onglets se vide jusqu'à la liste de ce dossier.
+  const parDossier = useRef(new Map<string, { ouvert: boolean; actif: boolean }>());
+  const [dossierVu, setDossierVu] = useState(o.workspacePath);
+  if (cleDossier(dossierVu) !== cleDossier(o.workspacePath)) {
+    parDossier.current.set(cleDossier(dossierVu), { ouvert, actif });
+    const suivant = parDossier.current.get(cleDossier(o.workspacePath));
+    setDossierVu(o.workspacePath);
+    setOuvert(suivant?.ouvert ?? false);
+    setActif(suivant?.actif ?? false);
+    setListe(LISTE_VIDE);
+    setDemande(null);
+    setPret(false);
+  }
+
+  // Un fichier, les Réglages ou « À distance » passent devant : l'onglet Navigateur se retire
+  // (pas au changement de dossier : l'état de son Navigateur vient d'être repris).
+  const avant = useRef({ s: o.settingsActive, r: o.remoteActive, t: o.activeTabIndex, d: o.workspacePath });
   useEffect(() => {
     const p = avant.current;
-    if ((o.settingsActive && !p.s) || (o.remoteActive && !p.r) || o.activeTabIndex !== p.t) setActif(false);
-    avant.current = { s: o.settingsActive, r: o.remoteActive, t: o.activeTabIndex };
-  }, [o.settingsActive, o.remoteActive, o.activeTabIndex]);
+    const memeDossier = cleDossier(p.d) === cleDossier(o.workspacePath);
+    if (memeDossier && ((o.settingsActive && !p.s) || (o.remoteActive && !p.r) || o.activeTabIndex !== p.t)) setActif(false);
+    avant.current = { s: o.settingsActive, r: o.remoteActive, t: o.activeTabIndex, d: o.workspacePath };
+  }, [o.settingsActive, o.remoteActive, o.activeTabIndex, o.workspacePath]);
 
   const fermer = useCallback(() => {
     setOuvert(false);
@@ -80,6 +99,8 @@ export function useOngletNavigateur(o: Options): OngletNavigateurIde {
   const appliquer = useCallback(
     (l: ListeOnglets) => {
       if (!l || !Array.isArray(l.onglets)) return;
+      // Liste du navigateur d'un autre dossier (son agent travaille) : pas pour cette barre.
+      if (autreDossier(l, dossierRef.current)) return;
       const avant = listeRef.current;
       listeRef.current = l;
       setListe(l);
@@ -154,7 +175,7 @@ export function useOngletNavigateur(o: Options): OngletNavigateurIde {
 
   // Onglets gardés pour ce dossier à chaque changement (adresses et onglet actif seulement).
   useEffect(() => {
-    if (pret && (liste.fenetre || liste.onglets.length)) sauverOnglets(stockage(), dossierRef.current, liste);
+    if (pret && (liste.fenetre || liste.onglets.length) && !autreDossier(liste, dossierRef.current)) sauverOnglets(stockage(), dossierRef.current, liste);
   }, [liste, pret]);
 
   // L'agent a ouvert une page (navigateur.ouvrir) : l'onglet s'affiche. Onglets ouverts,
@@ -162,7 +183,15 @@ export function useOngletNavigateur(o: Options): OngletNavigateurIde {
   useEffect(
     () =>
       ecouterNavigateur({
-        demande: () => ouvrir(),
+        demande: (c) => {
+          // L'agent d'un autre dossier a ouvert SON navigateur : affiché au retour dans ce dossier.
+          if (autreDossier(c, dossierRef.current)) {
+            const k = cleDossier(c.espace ?? "");
+            parDossier.current.set(k, { ouvert: true, actif: parDossier.current.get(k)?.actif ?? true });
+            return;
+          }
+          ouvrir();
+        },
         onglets: (l) => appliquer(l),
         etat: (e) => {
           const l = majEtat(listeRef.current, e);
