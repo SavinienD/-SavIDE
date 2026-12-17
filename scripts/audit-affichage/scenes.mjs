@@ -255,11 +255,11 @@ export const SCENES = [
   // s'arrête (turn_finished), le service enverra le message plus tard ; en attendant, la bulle du message est
   // déjà dans la conversation (« en cours d'envoi »), retirée de la file, et le bouton reste « Stop ».
   { id: "file-envoi-maintenant", sim: { tour: "en_cours", arretFinit: true }, stockage: () => ({ ...colonnes([ids(2)]), ...fileAttente("c-001", 2) }),
+    cliquer: ".todo-strip__queue-action[aria-label='Envoyer maintenant le message en attente']",
+    temoins: ["sel:.msg[data-role='user'][data-envoi='en-cours']", "sel:.composer__send[data-variant='stop']", "compte:.todo-strip__queue-item=1"] },
   // 0.1.92 — volet de gauche fermé : le dossier de travail reste affiché dans la barre du haut.
   { id: "dossier-volet-ferme", sim: { ouvrirEspace: true }, stockage: () => ({ ...colonnes([ids(2)]), "axe:volet-gauche-reduit": "1" }),
     temoins: ["sel:.main[data-gauche-reduit='true']", "sel:.titlebar [data-testid='dossier-travail'][data-volet-ferme='true']"] },
-    cliquer: ".todo-strip__queue-action[aria-label='Envoyer maintenant le message en attente']",
-    temoins: ["sel:.msg[data-role='user'][data-envoi='en-cours']", "sel:.composer__send[data-variant='stop']", "compte:.todo-strip__queue-item=1"] },
   { id: "file-double-entree", sim: { tour: "en_cours", arretFinit: true }, stockage: () => ({ ...colonnes([ids(2)]), ...fileAttente("c-001", 2) }),
     doubleEntree: ".composer textarea",
     temoins: ["sel:.msg[data-role='user'][data-envoi='en-cours']", "sel:.composer__send[data-variant='stop']", "compte:.todo-strip__queue-item=1"] },
@@ -695,7 +695,7 @@ export const SCENES = [
     temoins: [`ouvert:${WS}`, "ouvertures:3"] },
   { id: "accueil-ordre-maj", sim: { ouvrirChemin: true }, stockage: () => ({ ...colonnes([ids(3)]), "axecode.recentWorkspaces": RECENTS_TROIS() }), touches: ["Control+3", "Control+Shift+h"],
     temoins: ["sel:.welcome__recent[data-numero='1'][title^='Ouvrir atelier-durand']", "sel:.welcome__recent[data-numero='2'][title^='Ouvrir savide']"] },
-  // barre-dossiers (06/11) — boutons 1 2 3… juste avant l'indicateur de quota ; clic = bascule, l'ordre
+  // barre-dossiers (06/11) — boutons des dossiers numérotés (le NOM du dossier depuis le 17/12, place comptée) juste avant l'indicateur de quota ; clic = bascule, l'ordre
   // ne bouge pas, le dossier ouvert est marqué ; nom au survol ; 9 au plus (moins si la barre est étroite).
   // indic-travail — le chiffre du dossier devient un rond quand ses agents travaillent (dossier affiché ET
   // autre dossier) ; la conversation dont seul le sous-agent travaille a le rond dans la liste et l'onglet.
@@ -703,18 +703,18 @@ export const SCENES = [
     temoins: ["sel:.conv-row[data-conversation-id='c-002'][data-streaming='true'] .conv-row__spinner",
       "sel:.conv-row[data-conversation-id='c-003'][data-streaming='false']",
       "si>860:sel:.barre-dossiers__btn[data-numero='1'][data-travail='true'] .barre-dossiers__travail",
-      "si>920:sel:.barre-dossiers__btn[data-numero='2'][data-travail='true'] .barre-dossiers__travail",
-      "si>920:sel:.barre-dossiers__btn[data-numero='3']:not([data-travail])"] },
+      "si>1300:sel:.barre-dossiers__btn[data-numero='2'][data-travail='true'] .barre-dossiers__travail",
+      "si>1300:sel:.barre-dossiers__btn[data-numero='3']:not([data-travail])"] },
   { id: "ide-barre-dossiers", sim: { ouvrirChemin: true }, stockage: () => ({ ...colonnes([ids(3)]), "axecode.recentWorkspaces": RECENTS_TROIS() }),
     temoins: ["si>1100:compte:.barre-dossiers__btn=3", "si>860:sel:.barre-dossiers__btn[data-numero='1'][aria-current='true']",
-      "si>920:sel:.barre-dossiers__btn[data-numero='2'][title='cabinet-martin · Ctrl+2']",
-      "si>920:clic:.barre-dossiers__btn[data-numero='3']", "si<861:absent:.barre-dossiers"] },
+      "si>1300:sel:.barre-dossiers__btn[data-numero='2'][title^='cabinet-martin · Ctrl+2'][title$='Clients\\\\cabinet-martin'] .barre-dossiers__nom", "si>1300:cabinet-martin",
+      "si>1300:clic:.barre-dossiers__btn[data-numero='3']", "si<861:absent:.barre-dossiers"] },
   { id: "ide-barre-dossiers-clic", sim: { ouvrirChemin: true }, stockage: () => ({ ...colonnes([ids(3)]), "axecode.recentWorkspaces": RECENTS_TROIS() }),
     clics: [".barre-dossiers__btn[data-numero='3']"],
     temoins: ["ouvert:C:\\Users\\utilisateur\\Documents\\Clients\\atelier-durand", "si>860:sel:.barre-dossiers__btn[data-numero='3'][aria-current='true']",
       "si>1100:sel:.barre-dossiers__btn[data-numero='1'][title^='savide']"] },
   { id: "ide-barre-dossiers-9", sim: {}, stockage: () => ({ ...colonnes([ids(3)]), "axecode.recentWorkspaces": [{ path: WS, name: "savide", lastOpenedMs: 1_800_000_000_000 }, ...recents25()] }),
-    temoins: ["si>1100:compte:.barre-dossiers__btn=9", "si>860:sel:.barre-dossiers__btn[data-numero='1'][aria-current='true']", "absent:.barre-dossiers__btn[data-numero='10']"] },
+    temoins: ["si>1100:sel:.barre-dossiers__btn[data-numero='2'] .barre-dossiers__nom", "si>860:sel:.barre-dossiers__btn[data-numero='1'][aria-current='true']", "absent:.barre-dossiers__btn[data-numero='10']"] },
   { id: "libre-barre-dossiers", sim: {}, libre: true, temoins: ["si>920:sel:.axe-freechat .barre-dossiers__btn[data-numero='1']", "absent:.axe-freechat .barre-dossiers__btn[aria-current]"] },
   // macOS : ⌘F (hors éditeur) ouvre la recherche dans les fichiers.
   { id: "mac-cmd-f", mac: true, sim: {}, stockage: () => colonnes([ids(3)]), touches: ["Meta+f"], temoins: ["sel:.sidebar__head-btn[data-active='true']"] },
@@ -1249,3 +1249,26 @@ export const SCENES = [
 ];
 SCENES.push(...SCENES_INTEROP);
 SCENES.push(...scenesTheme({ colonnes, ids, fileAttente }));
+
+// 17/12/2026 — onglets du navigateur utilisables : « + » ajoute un onglet, × en ferme un, un clic
+// sur un onglet l'affiche (même départ que « navigateur-onglets » : trois onglets).
+const NAV_ONGLETS = SCENES.find((s) => s.id === "navigateur-onglets");
+if (NAV_ONGLETS) SCENES.push({ ...NAV_ONGLETS, id: "navigateur-onglets-utiliser",
+  cliquer: [".nav__onglet-nouveau", ".nav__onglets .nav__onglet:nth-child(2) .nav__onglet-fermer", ".nav__onglets .nav__onglet:first-child"],
+  temoins: ["compte:.nav__onglets .nav__onglet=3", "sel:.nav__onglets .nav__onglet:first-child[data-actif='true']",
+    "absent:.nav__onglet[title^='tauri']", "sel:.nav__onglet-nouveau"] });
+
+// 17/12/2026 — un navigateur par dossier : le dossier 2 a SON navigateur (un onglet, ouvert par
+// son agent) ; revenir au dossier 1 retrouve ses trois onglets.
+if (NAV_ONGLETS) {
+  const navParDossier = () => ({ ...NAV_ONGLETS.sim.navigateur,
+    parDossier: { [RECENTS_TROIS()[1].path]: [{ url: "https://espace-client.exemple.fr/factures", titre: "Factures — espace client" }] } });
+  const base = { sim: { ...NAV_ONGLETS.sim, ouvrirChemin: true, navigateur: navParDossier() },
+    stockage: () => ({ ...colonnes([ids(1)]), "axecode.recentWorkspaces": RECENTS_TROIS() }), pauseClics: 900 };
+  SCENES.push({ ...base, id: "navigateur-par-dossier", cliquer: [".barre-dossiers__btn[data-numero='2']"],
+    temoins: ["sel:.barre-dossiers__btn[data-numero='2'][aria-current='true']", "compte:.nav__onglets .nav__onglet=1",
+      "sel:.nav__onglet[title^='Factures']", "absent:.nav__onglet[title^='tauri']"] });
+  SCENES.push({ ...base, id: "navigateur-par-dossier-retour", cliquer: [".barre-dossiers__btn[data-numero='2']", ".barre-dossiers__btn[data-numero='1']"],
+    temoins: ["sel:.barre-dossiers__btn[data-numero='1'][aria-current='true']", "compte:.nav__onglets .nav__onglet=3",
+      "sel:.nav__onglet[title^='tauri']", "absent:.nav__onglet[title^='Factures']"] });
+}

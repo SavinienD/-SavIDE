@@ -46,7 +46,7 @@ export function titreDe(id: string): string {
 
 const PENSEE =
   "Je dois d'abord comprendre pourquoi le bouton Send est coupé dans une colonne étroite. " +
-  "Le compositeur aligne le sélecteur de modèle, le niveau de réflexion, le mode, le micro, la lecture à voix haute, " +
+  "Le compositeur aligne le sélecteur de modèle, le niveau de réflexion, le mode, le micro, " +
   "la compaction, /refine, /tree et la jauge de contexte sur une seule ligne. Sous 420 px, la somme dépasse la largeur " +
   "disponible et flex-shrink écrase le dernier élément. ".repeat(6);
 

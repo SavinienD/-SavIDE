@@ -173,9 +173,12 @@ pub(crate) async fn aller(app: &AppHandle, cle: &str, url: &str) -> Result<(), S
     Ok(())
 }
 
-/// Demande à l'interface d'ouvrir l'onglet Navigateur (l'agent l'a ouvert).
+/// Demande à l'interface d'ouvrir l'onglet Navigateur (l'agent l'a ouvert). `fenetre` peut
+/// être une cible (navigateur d'un dossier) : l'interface d'un autre dossier note seulement
+/// que ce navigateur est ouvert, sans le montrer.
 pub(crate) fn demander_onglet(app: &AppHandle, fenetre: &str) {
-    let _ = app.emit(etat::EVENEMENT_DEMANDE, serde_json::json!({"fenetre": fenetre}));
+    let (f, espace) = etat::decouper(fenetre);
+    let _ = app.emit(etat::EVENEMENT_DEMANDE, serde_json::json!({"fenetre": f, "espace": espace.unwrap_or("")}));
 }
 
 /// Nouvel onglet dans `fenetre` (actif si `activer`), chargé sur `url` si donnée.
@@ -183,7 +186,8 @@ pub(crate) async fn nouvel_onglet(app: &AppHandle, fenetre: &str, url: Option<&s
     let url = url.map(str::trim).filter(|u| !u.is_empty()).map(adresse::normaliser).transpose()?;
     let id = etat::ajouter(fenetre, "", None, activer)?;
     let cle = etat::cle(fenetre, &id);
-    if activer {
+    // Navigateur d'un dossier non affiché (agent) : rien ne se montre ni ne se cache.
+    if activer && etat::est_affiche(fenetre) {
         cacher_les_autres(app, &cle).await;
     }
     etat::diffuser(app, fenetre);
@@ -202,7 +206,9 @@ async fn cacher_les_autres(app: &AppHandle, cle: &str) {
 /// Rend l'onglet actif ; les autres vues se cachent.
 pub(crate) async fn changer_onglet(app: &AppHandle, fenetre: &str, onglet: &str) -> Result<ListeOnglets, String> {
     etat::activer(fenetre, onglet)?;
-    cacher_les_autres(app, &etat::cle(fenetre, onglet)).await;
+    if etat::est_affiche(fenetre) {
+        cacher_les_autres(app, &etat::cle(fenetre, onglet)).await;
+    }
     Ok(etat::diffuser(app, fenetre))
 }
 
@@ -214,7 +220,7 @@ pub(crate) async fn fermer_onglet(app: &AppHandle, fenetre: &str, onglet: &str) 
     let cle = etat::cle(fenetre, onglet);
     sur_le_fil_principal(app, move || vue::detruire(&cle)).await?;
     etat::retirer(fenetre, onglet);
-    if let Some(actif) = etat::actif(fenetre) {
+    if let Some(actif) = etat::actif(fenetre).filter(|_| etat::est_affiche(fenetre)) {
         cacher_les_autres(app, &etat::cle(fenetre, &actif)).await;
     }
     Ok(etat::diffuser(app, fenetre))
@@ -225,23 +231,28 @@ pub(crate) async fn fermer_onglet(app: &AppHandle, fenetre: &str, onglet: &str) 
 pub(crate) fn onglet_depuis_page(app: &AppHandle, cle: &str, url: &str) {
     let (fenetre, origine) = etat::separer(cle);
     let Some(window) = app.get_webview_window(fenetre) else { return };
-    let Ok(id) = etat::ajouter(fenetre, url, Some(origine), true) else {
+    // Le navigateur du dossier de la page d'origine (pas forcément celui affiché).
+    let nav = etat::cible_de_page(cle);
+    let Ok(id) = etat::ajouter(&nav, url, Some(origine), true) else {
         etat::refus(app, cle, "trop d'onglets ouverts");
         return;
     };
     let nouvelle = etat::cle(fenetre, &id);
-    vue::cacher_autres(fenetre, Some(&nouvelle));
-    if vue::creer(app, &window, &nouvelle, url, None).is_err() {
-        etat::retirer(fenetre, &id);
+    if etat::est_affiche(&nav) {
+        vue::cacher_autres(fenetre, Some(&nouvelle));
     }
-    etat::diffuser(app, fenetre);
-    demander_onglet(app, fenetre);
+    if vue::creer(app, &window, &nouvelle, url, None).is_err() {
+        etat::retirer(&nav, &id);
+    }
+    etat::diffuser(app, &nav);
+    demander_onglet(app, &nav);
 }
 
 /// Fil principal : raccourci d'onglet tapé dans la page `cle` (Ctrl+T, Ctrl+W, Ctrl+Tab).
 pub(crate) fn raccourci_page(app: &AppHandle, cle: &str, action: &str) {
-    let (fenetre, onglet) = etat::separer(cle);
-    let (fenetre, onglet) = (fenetre.to_string(), onglet.to_string());
+    let onglet = etat::separer(cle).1.to_string();
+    // Navigateur du dossier de la page (cible) : ses onglets seulement.
+    let fenetre = etat::cible_de_page(cle);
     match action {
         "nouveau" => {
             if etat::ajouter(&fenetre, "", None, true).is_ok() {
@@ -276,7 +287,7 @@ fn donner_le_clavier(fenetre: &str, onglet: &str) {
 
 /// Le clavier revient à l'interface (onglet vide : la barre d'adresse le prendra).
 fn avec_vue_principale(app: &AppHandle, fenetre: &str) {
-    if let Some(w) = app.get_webview_window(fenetre) {
+    if let Some(w) = app.get_webview_window(etat::decouper(fenetre).0) {
         let _ = w.set_focus();
     }
 }
@@ -322,17 +333,25 @@ pub(crate) async fn navigateur_enregistrer(window: Window, espace: String) -> Li
 #[tauri::command]
 pub(crate) async fn navigateur_restaurer(app: AppHandle, window: Window, espace: String, urls: Vec<String>, actif: usize) -> Result<ListeOnglets, String> {
     let label = window.label().to_string();
-    etat::noter_espace(&label, &espace);
     let urls: Vec<String> = urls.iter().filter_map(|u| adresse::normaliser(u).ok()).collect();
-    if let Some(anciennes) = etat::restaurer(&label, &espace, &urls, actif) {
-        sur_le_fil_principal(&app, move || {
-            for c in anciennes {
-                vue::detruire(&c);
-            }
-        })
-        .await?;
+    // Un navigateur par dossier : celui du dossier quitté se cache (pages gardées), celui de
+    // ce dossier reprend tel quel ou rouvre ses onglets gardés.
+    let bascule = etat::restaurer(&label, &espace, &urls, actif);
+    let detruites = bascule.detruire.clone();
+    sur_le_fil_principal(&app, move || {
+        for c in &bascule.cacher {
+            let _ = vue::avec(c, |v| v.webview.set_visible(false));
+        }
+        for c in &bascule.detruire {
+            vue::detruire(c);
+        }
+    })
+    .await?;
+    for c in detruites {
+        etat::vue_fermee(&app, &c);
     }
-    Ok(etat::diffuser(&app, &label))
+    let nav = if espace.trim().is_empty() { label } else { etat::cible(&label, &espace) };
+    Ok(etat::diffuser(&app, &nav))
 }
 
 #[tauri::command]
@@ -364,8 +383,11 @@ pub(crate) async fn navigateur_fermer_onglet(app: AppHandle, window: Window, ong
 pub(crate) async fn navigateur_placer(app: AppHandle, window: Window, espace: String, zone: Option<Zone>, onglet: Option<String>) -> Result<EtatPage, String> {
     let label = window.label().to_string();
     etat::noter_espace(&label, &espace);
-    let zone = zone.and_then(Zone::valide);
-    let cle = cle_onglet(&label, onglet.as_deref())?;
+    // Le navigateur du dossier de l'interface qui place : jamais une vue d'un autre dossier, et
+    // rien ne se montre tant que ce dossier n'est pas celui affiché.
+    let nav = if espace.trim().is_empty() { label.clone() } else { etat::cible(&label, &espace) };
+    let zone = zone.and_then(Zone::valide).filter(|_| etat::est_affiche(&nav));
+    let cle = cle_onglet(&nav, onglet.as_deref())?;
     let window = app.get_webview_window(&label).ok_or_else(|| "fenêtre de l'appli introuvable".to_string())?;
     let precedente = etat::lire(&cle).url;
     let url = if precedente.is_empty() { "about:blank".to_string() } else { precedente };
@@ -436,12 +458,32 @@ pub(crate) async fn navigateur_zoom(app: AppHandle, window: Window, facteur: f64
 #[tauri::command]
 pub(crate) async fn navigateur_fermer(app: AppHandle, window: Window) -> Result<ListeOnglets, String> {
     let label = window.label().to_string();
-    let label2 = label.clone();
-    let cles = sur_le_fil_principal(&app, move || vue::detruire_fenetre(&label2)).await?;
+    // Seulement le navigateur du dossier affiché : ceux des autres dossiers gardent leurs pages.
+    let cles = etat::cles_du_navigateur(&label);
+    let cles2 = cles.clone();
+    sur_le_fil_principal(&app, move || {
+        for c in &cles2 {
+            vue::detruire(c);
+        }
+    })
+    .await?;
     for c in cles {
         etat::vue_fermee(&app, &c);
     }
     Ok(etat::diffuser(&app, &label))
+}
+
+/// Dossier fermé (retiré de la liste des dossiers) : son navigateur disparaît (vues détruites,
+/// onglets oubliés) ; ses adresses gardées par l'interface restent.
+#[tauri::command]
+pub(crate) async fn navigateur_fermer_dossier(app: AppHandle, window: Window, espace: String) -> Result<(), String> {
+    let cles = etat::fermer_dossier(window.label(), &espace);
+    sur_le_fil_principal(&app, move || {
+        for c in &cles {
+            vue::detruire(c);
+        }
+    })
+    .await
 }
 
 #[tauri::command]

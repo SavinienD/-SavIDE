@@ -425,6 +425,7 @@ pub fn run() {
             navigateur::navigateur_nouvel_onglet,
             navigateur::navigateur_changer_onglet,
             navigateur::navigateur_fermer_onglet,
+            navigateur::navigateur_fermer_dossier,
             voix::voix_transcrire, // voix
             voix::voix_annuler,
             voix::voix_etat,

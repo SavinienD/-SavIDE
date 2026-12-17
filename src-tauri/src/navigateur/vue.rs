@@ -58,8 +58,9 @@ pub(crate) fn detruire(cle: &str) -> bool {
     existait
 }
 
-/// Clés des vues d'une fenêtre.
+/// Clés des vues d'une fenêtre (tous dossiers ; `fenetre` peut être une cible).
 pub(crate) fn cles_de(fenetre: &str) -> Vec<String> {
+    let fenetre = etat::decouper(fenetre).0;
     VUES.with(|v| v.borrow().keys().filter(|c| etat::separer(c).0 == fenetre).cloned().collect())
 }
 

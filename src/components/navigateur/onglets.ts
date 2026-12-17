@@ -100,3 +100,20 @@ export function dansNavigateur(cible: EventTarget | null | undefined): boolean {
   const el = cible as { closest?: (s: string) => unknown } | null | undefined;
   return typeof el?.closest === "function" && Boolean(el.closest(".nav"));
 }
+
+
+/** Dossier comparable (préfixe \\?\, séparateurs, casse ; comme etat.rs). */
+export function cleDossier(dossier: string | null | undefined): string {
+  return (dossier ?? "").trim().replace(/^\\\\\?\\/, "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+/** Même dossier (deux chemins vides ne sont pas « le même dossier »). */
+export function memeDossier(a: string | null | undefined, b: string | null | undefined): boolean {
+  return !!a && !!b && cleDossier(a) === cleDossier(b);
+}
+
+/** Un navigateur par dossier : vrai si `l` (liste, état ou demande) est celui d'un AUTRE
+ *  dossier que `dossier` (sans dossier indiqué : celui de la fenêtre, donc pas un autre). */
+export function autreDossier(l: { espace?: string } | null | undefined, dossier: string): boolean {
+  return !!l?.espace && !memeDossier(l.espace, dossier);
+}

@@ -54,7 +54,7 @@ if (typeof scene.clicLienFichier === "string") {
   const essai = () => {
     // Sans pilote : l'accueil ouvre l'espace du banc (dossier récent « axecode »), comme lancer.mjs.
     if (!accueilQuitte && document.querySelector(".welcome") && !document.querySelector(".workspace")) {
-      const b = [...document.querySelectorAll<HTMLElement>("button.welcome__recent")].find((x) => (x.textContent ?? "").includes("axecode"));
+      const b = [...document.querySelectorAll<HTMLElement>("button.welcome__recent")].find((x) => (x.textContent ?? "").includes(NOM_WS));
       if (b) {
         accueilQuitte = true;
         b.click();
@@ -75,7 +75,7 @@ if (typeof scene.clicLienFichier === "string") {
 if (scene.ouvrirEspace === true) {
   const debut = Date.now();
   const essai = () => {
-    const b = [...document.querySelectorAll<HTMLElement>("button.welcome__recent")].find((x) => (x.textContent ?? "").includes("axecode"));
+    const b = [...document.querySelectorAll<HTMLElement>("button.welcome__recent")].find((x) => (x.textContent ?? "").includes(NOM_WS));
     if (b) b.click();
     else if (Date.now() - debut < 15000) window.setTimeout(essai, 200);
   };

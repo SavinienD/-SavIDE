@@ -4427,22 +4427,6 @@ export function ChatPane({
               <BoutonValidation workspacePath={workspacePath} conversationId={conversationId} />
               <button
                 type="button"
-                className="composer__iconbtn"
-                title="Lire la dernière réponse à voix haute"
-                aria-label="Lire la réponse"
-                onClick={() => {
-                  const synth = window.speechSynthesis;
-                  if (synth.speaking) { synth.cancel(); return; }
-                  const zones = document.querySelectorAll('[data-role="assistant"], .assistant-message, .msg--assistant');
-                  const dernier = zones[zones.length - 1]?.textContent?.trim();
-                  if (!dernier) return;
-                  const u = new SpeechSynthesisUtterance(dernier.slice(0, 4000)); u.lang = "fr-FR"; synth.speak(u);
-                }}
-              >
-                🔊
-              </button>
-              <button
-                type="button"
                 className="composer__iconbtn composer__compact"
                 onClick={handleCompact}
                 disabled={compactDisabled}
