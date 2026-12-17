@@ -32,23 +32,41 @@ export function BarreDossiers({ courant, onOuvrir }: Props) {
   useLayoutEffect(() => {
     if (navRef.current) ajusterBarre(navRef.current);
   });
+  // La place change avec la fenêtre, mais aussi avec les boutons voisins (polices chargées,
+  // libellés, boutons ajoutés ou retirés) : tous sont observés.
   useLayoutEffect(() => {
     const nav = navRef.current;
     if (!nav || typeof ResizeObserver === "undefined") return;
     let attente = 0;
+    let vivant = true;
     const bientot = () => {
-      if (attente) return;
+      if (attente || !vivant) return;
       attente = window.requestAnimationFrame(() => {
         attente = 0;
-        ajusterBarre(nav);
+        if (vivant) ajusterBarre(nav);
       });
     };
     const taille = new ResizeObserver(bientot);
-    taille.observe(nav);
-    if (nav.parentElement) taille.observe(nav.parentElement);
+    const observer = () => {
+      taille.disconnect();
+      taille.observe(nav);
+      const parent = nav.parentElement;
+      if (!parent) return;
+      taille.observe(parent);
+      for (const voisin of Array.from(parent.children)) if (voisin !== nav) taille.observe(voisin);
+    };
+    observer();
+    const voisins = typeof MutationObserver !== "undefined" ? new MutationObserver(() => {
+      observer();
+      bientot();
+    }) : null;
+    if (voisins && nav.parentElement) voisins.observe(nav.parentElement, { childList: true });
+    void document.fonts?.ready.then(bientot);
     window.addEventListener("resize", bientot);
     return () => {
+      vivant = false;
       taille.disconnect();
+      voisins?.disconnect();
       window.removeEventListener("resize", bientot);
       if (attente) window.cancelAnimationFrame(attente);
     };
