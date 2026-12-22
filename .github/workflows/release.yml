@@ -193,7 +193,8 @@ jobs:
           if-no-files-found: error
 
   macos:
-    runs-on: macos-latest
+    # macos-latest resté sans runner trois fois le 22/12/2026 (« not acquired ») : image macOS 15 fixée.
+    runs-on: macos-15
     env:
       # whisper.cpp (micro local) utilise std::filesystem : macOS 10.15 minimum.
       MACOSX_DEPLOYMENT_TARGET: "10.15"
