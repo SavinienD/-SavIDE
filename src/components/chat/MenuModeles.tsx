@@ -4,6 +4,7 @@
 // Anciens modèles dans une section repliable « Anciens modèles » en bas de
 // chaque groupe : fermée par défaut, état mémorisé, ouverte si le modèle de la conversation y est.
 // Sous « Actualiser la liste », un avis par compte dont la liste est illisible.
+// À l'ouverture, liste relue si elle a plus d'une heure ; avis aussi hors ligne.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Icon } from "@iconify/react";
 import { titreGroupeModele, type ModelEntry } from "../../lib/models";
@@ -19,7 +20,7 @@ import {
   SEUIL_RECHERCHE,
   type PlacementMenu,
 } from "../../lib/menuModeles";
-import { actualiserCatalogue, useErreursCatalogue } from "../../lib/useCatalogueModeles";
+import { actualiserCatalogue, relireSiAncienne, useErreursCatalogue } from "../../lib/useCatalogueModeles";
 
 type Props = {
   modeles: readonly ModelEntry[];
@@ -71,6 +72,10 @@ export function MenuModeles({ modeles, choisi, ancre, titreFournisseur, iconeFou
       }),
     [erreursCatalogue, modeles, titreFournisseur],
   );
+  // Menu ouvert : liste des comptes relue si la dernière lecture a plus d'une heure.
+  useEffect(() => {
+    relireSiAncienne();
+  }, []);
   const actualiser = () => {
     if (actualisation) return;
     setActualisation(true);

@@ -4,10 +4,12 @@
 // (lecture forcée), deux minutes après une panne réseau (au plus cinq fois de suite), au retour du
 // réseau, et par « Actualiser » (qui relit aussi models.dev) ; sinon le moteur relit une fois par
 // jour (demandé ici toutes les heures).
+// Aussi à l'ouverture du menu des modèles quand la dernière lecture a plus d'une
+// heure ou a échoué (`relireSiAncienne`, règle `relireALOuverture`).
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { MODELS, type ModelEntry } from "./models";
-import { completerCatalogue, nouvelEssaiApres, type CatalogueDecouvert } from "./catalogueModeles";
+import { completerCatalogue, nouvelEssaiApres, relireALOuverture, type CatalogueDecouvert } from "./catalogueModeles";
 import { PROVIDERS_CHANGED_EVENT } from "../axe/providers";
 
 const HEURE_MS = 3_600_000;
@@ -19,10 +21,13 @@ let enCours: Promise<void> | null = null;
 let minuterie: number | null = null;
 let essai: number | null = null;
 let essais = 0;
+/** Heure de la dernière lecture faite par le moteur (réussie ou non), null : jamais reçue. */
+let luLe: number | null = null;
 
 function relire(forcer = false, details = false): Promise<void> {
   enCours ??= invoke<CatalogueDecouvert>("catalogue_modeles", { forcer, details })
     .then((c) => {
+      luLe = c.fetchedAtMs ?? null;
       const e = c.erreurs ?? {};
       if (JSON.stringify(e) !== JSON.stringify(erreurs)) {
         erreurs = e;
@@ -68,6 +73,13 @@ async function relireForce(details = false): Promise<void> {
 /** Bouton « Actualiser » : relit tout de suite la liste des comptes et models.dev. */
 export async function actualiserCatalogue(): Promise<void> {
   await relireForce(true);
+}
+
+/** Menu des modèles ouvert : relit la liste des comptes si elle date de plus d'une
+ *  heure ou si la dernière lecture a échoué (au plus toutes les deux minutes). */
+export function relireSiAncienne(): void {
+  if (enCours || !relireALOuverture(luLe, erreurs, Date.now())) return;
+  void relireForce();
 }
 
 /** Liste des modèles des fournisseurs intégrés (MODELS + découverts). */

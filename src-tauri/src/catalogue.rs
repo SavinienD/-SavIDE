@@ -21,6 +21,13 @@
 //   models.dev (Claude, ChatGPT) plutôt que la liste de repli écrite en dur ;
 // - modèle annoncé par le compte mais inconnu : proposé (nom lisible, réflexion par défaut) ; le
 //   défaut reste le premier du classement du fournisseur quand il en donne un (ChatGPT).
+// Opus 5.6 absent le 22/12/2026 (lecture du démarrage en panne réseau, ancienne
+// liste gardée ; et Sonnet 5.6 choisi par défaut, annoncé le même jour mais avant Opus) :
+// - modèle sans date (inconnu de models.dev, API sans date) dont le numéro dépasse toute sa famille
+//   datée : le plus récent ; à date égale, Opus puis Sonnet avant les autres familles Claude ;
+// - liste gardée après une lecture en échec : complétée par les modèles récents connus de cette
+//   version (`REPLI_RECENTS`, comme MODELS de src/lib/models.ts) ;
+// - niveaux de réflexion lus dans la liste du compte quand l'API les donne (Claude : `capabilities`).
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -271,7 +278,10 @@ fn trouver_meta<'a>(metas: &'a [Meta], id: &str) -> Option<&'a Meta> {
             return Some(m);
         }
         match cle.rsplit_once('-') {
-            Some((debut, _)) if debut.contains('-') => cle = debut.to_string(),
+            // Jamais un numéro de version : `claude-opus-5-6` (inconnu de
+            // models.dev le 22/12/2026) prenait le nom et la date d'Opus 5 (24/07) et partait dans
+            // les anciens, derrière Opus 5.5.
+            Some((debut, fin)) if debut.contains('-') && !fin.bytes().any(|b| b.is_ascii_digit()) => cle = debut.to_string(),
             _ => return None,
         }
     }
@@ -313,15 +323,52 @@ struct Candidat<'a> {
     date: Option<String>,
     version: Vec<u32>,
     rang: u32,
+    /// Jours de la date ; sans date mais numéro au-dessus de toute sa famille
+    /// datée : après le plus récent de la liste.
+    recence: Option<i64>,
 }
 
-/// Plus récent d'abord : date si les deux en ont une, sinon numéro de version.
+/// Plus récent d'abord : date (ou récence déduite) si les deux en ont une et qu'elles diffèrent,
+/// sinon numéro de version.
 fn plus_recent(a: &Candidat, b: &Candidat) -> Ordering {
-    match (a.date.as_deref().and_then(jours), b.date.as_deref().and_then(jours)) {
+    match (a.recence, b.recence) {
         (Some(x), Some(y)) if x != y => y.cmp(&x),
-        (Some(_), Some(_)) => Ordering::Equal,
         _ => b.version.cmp(&a.version),
     }
+}
+
+/// À récence égale (Opus 5.6 et Sonnet 5.6 annoncés le même jour), la famille
+/// la plus capable du fournisseur d'abord ; ensuite le classement du fournisseur.
+fn rang_famille(fournisseur: &str, famille: &str) -> u8 {
+    match (fournisseur, famille) {
+        ("anthropic", "claude-opus") => 0,
+        ("anthropic", "claude-sonnet") => 1,
+        _ => 2,
+    }
+}
+
+/// Modèles récents connus de cette version de l'appli (mêmes que MODELS,
+/// src/lib/models.ts) : ajoutés à la liste gardée quand la dernière lecture du compte a échoué
+/// (hors ligne, PC qui sort de veille), pour qu'ils restent proposés. Une lecture réussie fait foi.
+const REPLI_RECENTS: &[(&str, &str, &str, &str)] = &[
+    ("anthropic", "claude-opus-5-6", "Claude Opus 5.6", "2026-12-21"),
+    ("anthropic", "claude-sonnet-5-6", "Claude Sonnet 5.6", "2026-12-21"),
+];
+
+/// Liste gardée complétée par `REPLI_RECENTS` (mêmes niveaux de réflexion que la génération 5.5).
+pub(crate) fn avec_repli_recents(fournisseur: &str, liste: &[ModeleListe]) -> Vec<ModeleListe> {
+    let mut sortie = liste.to_vec();
+    for (f, id, nom, date) in REPLI_RECENTS {
+        if *f == fournisseur && !sortie.iter().any(|m| m.id == *id) {
+            sortie.push(ModeleListe {
+                label: Some((*nom).to_string()),
+                created: Some((*date).to_string()),
+                efforts: ["low", "medium", "high", "xhigh", "max"].iter().map(|e| (*e).to_string()).collect(),
+                ..ModeleListe::new(*id)
+            });
+        }
+    }
+    sortie
 }
 
 const NIVEAUX: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -443,7 +490,27 @@ pub(crate) fn construire(fournisseur: &str, liste: &[ModeleListe], metas: &[Meta
             date: meta.and_then(|x| x.date.clone()).or_else(|| m.created.clone()),
             version: version(id),
             rang: m.rank.unwrap_or(u32::try_from(i).unwrap_or(u32::MAX).saturating_add(1000)),
+            recence: None,
         });
+    }
+    // Récence : la date ; sans date, un numéro au-dessus de toute sa famille datée
+    // (claude-opus-5-6 face à claude-opus-5-5 du 22/09) le place après le plus récent de la liste.
+    let plus_recente_date = candidats.iter().filter_map(|c| c.date.as_deref().and_then(jours)).max();
+    let recences: Vec<Option<i64>> = candidats
+        .iter()
+        .map(|c| {
+            c.date.as_deref().and_then(jours).or_else(|| {
+                let mut datees = candidats
+                    .iter()
+                    .filter(|a| a.famille == c.famille && a.date.as_deref().and_then(jours).is_some())
+                    .peekable();
+                let devant = datees.peek().is_some() && datees.all(|a| a.version < c.version);
+                devant.then(|| plus_recente_date.unwrap_or(0) + 1)
+            })
+        })
+        .collect();
+    for (c, r) in candidats.iter_mut().zip(recences) {
+        c.recence = r;
     }
     let recent = candidats
         .iter()
@@ -480,7 +547,10 @@ pub(crate) fn construire(fournisseur: &str, liste: &[ModeleListe], metas: &[Meta
     let defaut = if classes.is_empty() {
         visibles.iter().copied().min_by(|a, b| {
             let (x, y) = (&candidats[*a], &candidats[*b]);
-            plus_recent(x, y).then(x.rang.cmp(&y.rang)).then(x.liste.id.len().cmp(&y.liste.id.len()))
+            plus_recent(x, y)
+                .then(rang_famille(fournisseur, &x.famille).cmp(&rang_famille(fournisseur, &y.famille)))
+                .then(x.rang.cmp(&y.rang))
+                .then(x.liste.id.len().cmp(&y.liste.id.len()))
         })
     } else {
         classes.into_iter().min_by_key(|i| (candidats[*i].rang, candidats[*i].liste.id.len()))
@@ -519,7 +589,15 @@ pub(crate) fn calculer(catalogue: &mut Catalogue) {
     let mut modeles: BTreeMap<String, Vec<ModeleCatalogue>> = catalogue
         .fournisseurs
         .iter()
-        .map(|(f, liste)| (f.clone(), construire(f, liste, catalogue.metadonnees.get(f).unwrap_or(&vide))))
+        .map(|(f, liste)| {
+            let metas = catalogue.metadonnees.get(f).unwrap_or(&vide);
+            // Dernière lecture en échec : liste gardée + modèles récents connus.
+            if catalogue.erreurs.contains_key(f) {
+                (f.clone(), construire(f, &avec_repli_recents(f, liste), metas))
+            } else {
+                (f.clone(), construire(f, liste, metas))
+            }
+        })
         .filter(|(_, l)| !l.is_empty())
         .collect();
     // Fournisseur connecté dont la liste n'a jamais pu être lue (compte à
@@ -530,6 +608,8 @@ pub(crate) fn calculer(catalogue: &mut Catalogue) {
         }
         let metas = catalogue.metadonnees.get(f).unwrap_or(&vide);
         let liste = repli_models_dev(f, metas);
+        // Sans models.dev non plus : rien ici, l'interface garde sa liste de repli entière.
+        let liste = if liste.is_empty() { liste } else { avec_repli_recents(f, &liste) };
         let calcule = construire(f, &liste, metas);
         if !calcule.is_empty() {
             modeles.insert(f.clone(), calcule);
@@ -559,14 +639,11 @@ pub(crate) fn repli_models_dev(fournisseur: &str, metas: &[Meta]) -> Vec<ModeleL
 }
 
 /// Modèle par défaut d'un fournisseur d'après le dernier catalogue gardé (au démarrage).
+/// Même calcul que le menu (liste gardée complétée après un échec de lecture).
 pub(crate) fn defaut_en_cache(fournisseur: &str) -> Option<String> {
-    let catalogue = lire();
-    let liste = catalogue.fournisseurs.get(fournisseur)?;
-    let vide = Vec::new();
-    construire(fournisseur, liste, catalogue.metadonnees.get(fournisseur).unwrap_or(&vide))
-        .into_iter()
-        .find(|m| m.defaut)
-        .map(|m| m.id)
+    let mut catalogue = lire();
+    calculer(&mut catalogue);
+    catalogue.modeles.get(fournisseur)?.iter().find(|m| m.defaut).map(|m| m.id.clone())
 }
 
 fn chemin() -> Result<PathBuf, String> {
@@ -1112,5 +1189,135 @@ mod tests {
         assert_eq!(nom_chatgpt("GPT-6.1 Terra"), "GPT-6.1 Terra");
         assert_eq!(nom_chatgpt("GPT-5.5"), "GPT-5.5");
         assert_eq!(nom_chatgpt("Daybreak Blue"), "Daybreak Blue");
+    }
+
+    // Liste réelle du compte Claude le 22/12/2026 (GET /v1/models), dans l'ordre.
+    const COMPTE_CLAUDE_2212: [&str; 16] = ["claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5-2", "claude-haiku-5-5",
+        "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-opus-5", "claude-sonnet-5", "claude-fable-5",
+        "claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-4-6", "claude-opus-4-6", "claude-opus-4-5-20251101",
+        "claude-haiku-4-5-20251001"];
+
+    /// models.dev le 22/12/2026 : rien encore sur les modèles 5.6.
+    fn metas_claude_sans_5_6() -> Vec<Meta> {
+        let sans_arret = |m: Meta| efforts(m, &["low", "medium", "high", "xhigh", "max"]);
+        vec![
+            sans_arret(meta("claude-fable-5-2", "claude-fable", "2026-11-09")),
+            sans_arret(meta("claude-haiku-5-5", "claude-haiku", "2026-10-07")),
+            sans_arret(meta("claude-sonnet-5-5", "claude-sonnet", "2026-09-28")),
+            sans_arret(meta("claude-opus-5-5", "claude-opus", "2026-09-22")),
+            sans_arret(meta("claude-fable-5-1", "claude-fable", "2026-09-01")),
+            sans_arret(meta("claude-opus-5", "claude-opus", "2026-07-24")),
+            sans_arret(meta("claude-sonnet-5", "claude-sonnet", "2026-06-29")),
+            sans_arret(meta("claude-fable-5", "claude-fable", "2026-06-07")),
+            meta("claude-opus-4-8", "claude-opus", "2026-05-28"),
+            meta("claude-opus-4-7", "claude-opus", "2026-04-14"),
+            meta("claude-sonnet-4-6", "claude-sonnet", "2026-02-17"),
+            meta("claude-opus-4-6", "claude-opus", "2026-02-04"),
+            Meta { obsolete: true, ..meta("claude-opus-4-5-20251101", "claude-opus", "2025-11-24") },
+            meta("claude-haiku-4-5", "claude-haiku", "2025-10-15"),
+        ]
+    }
+
+    fn verifier_opus_5_6(l: &[ModeleCatalogue], cas: &str) {
+        let visibles = ids(l, false);
+        let anciens = ids(l, true);
+        assert_eq!(l[0].id, "claude-opus-5-6", "{cas} : Opus 5.6 en tête");
+        assert!(l[0].defaut && !l[0].masque, "{cas} : Opus 5.6 défaut du groupe Claude");
+        assert_eq!(l.iter().filter(|m| m.defaut).count(), 1, "{cas}");
+        assert_eq!(l[0].label, "Opus 5.6", "{cas}");
+        assert!(visibles.contains(&"claude-sonnet-5-6"), "{cas} : Sonnet 5.6 visible");
+        assert_eq!(l.iter().find(|m| m.id == "claude-sonnet-5-6").unwrap().label, "Sonnet 5.6", "{cas}");
+        for ancien in ["claude-opus-5-5", "claude-sonnet-5-5"] {
+            assert!(anciens.contains(&ancien), "{cas} : {ancien} dans « Anciens modèles »");
+        }
+        assert!(!anciens.contains(&"claude-opus-5-6") && !anciens.contains(&"claude-sonnet-5-6"), "{cas}");
+    }
+
+    #[test]
+    fn opus_5_6_visible_et_par_defaut_avec_la_liste_reelle_du_compte() {
+        // 1. Identifiants seuls (sans date ni détail pour 5.6) : le numéro dépasse sa famille.
+        let liste: Vec<ModeleListe> = COMPTE_CLAUDE_2212.into_iter().map(m).collect();
+        let l = construire("anthropic", &liste, &metas_claude_sans_5_6());
+        verifier_opus_5_6(&l, "sans date");
+        assert_eq!(ids(&l, false), ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-haiku-5-5"]);
+        // Niveaux sûrs pour un modèle inconnu, puis ceux que l'API annonce.
+        assert_eq!(l[0].reflexion_defaut, "medium");
+        // 2. Tel que l'API le rend : même date (21/12) pour Opus et Sonnet 5.6, Sonnet annoncé d'abord.
+        let creee = |id: &str, date: &str| ModeleListe {
+            created: Some(date.into()),
+            efforts: ["low", "medium", "high", "xhigh", "max"].iter().map(|x| (*x).to_string()).collect(),
+            ..m(id)
+        };
+        let mut liste_api = liste.clone();
+        liste_api[0] = creee("claude-sonnet-5-6", "2026-12-21");
+        liste_api[1] = creee("claude-opus-5-6", "2026-12-21");
+        let l = construire("anthropic", &liste_api, &metas_claude_sans_5_6());
+        verifier_opus_5_6(&l, "dates de l'API");
+        assert_eq!(l[0].reflexion, ["low", "medium", "high", "xhigh", "max"], "niveaux annoncés par le compte");
+        // 3. Sans models.dev du tout (jamais lu, hors ligne).
+        verifier_opus_5_6(&construire("anthropic", &liste, &[]), "sans models.dev");
+        // 4. models.dev à jour plus tard : toujours Opus 5.6.
+        let mut metas = metas_claude_sans_5_6();
+        metas.push(meta("claude-sonnet-5-6", "claude-sonnet", "2026-12-21"));
+        metas.push(meta("claude-opus-5-6", "claude-opus", "2026-12-21"));
+        verifier_opus_5_6(&construire("anthropic", &liste, &metas), "models.dev à jour");
+    }
+
+    #[test]
+    fn tout_nouveau_modele_apparait_seul() {
+        // Modèles qui n'existent pas encore : aucune date, aucun détail, aucune ligne de code.
+        let mut liste: Vec<ModeleListe> = COMPTE_CLAUDE_2212.into_iter().map(m).collect();
+        liste.insert(0, m("claude-sonnet-6"));
+        liste.insert(1, m("claude-opus-6"));
+        liste.insert(2, m("claude-haiku-5-6"));
+        liste.push(m("claude-nova-1"));
+        let l = construire("anthropic", &liste, &metas_claude_sans_5_6());
+        assert_eq!(l[0].id, "claude-opus-6");
+        assert!(l[0].defaut);
+        assert_eq!(l[0].label, "Opus 6");
+        let visibles = ids(&l, false);
+        for id in ["claude-opus-6", "claude-sonnet-6", "claude-haiku-5-6", "claude-nova-1", "claude-fable-5-2"] {
+            assert!(visibles.contains(&id), "{id} visible");
+        }
+        for id in ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"] {
+            assert!(ids(&l, true).contains(&id), "{id} dans les anciens");
+        }
+        assert_eq!(l.iter().find(|m| m.id == "claude-nova-1").unwrap().label, "Nova 1");
+    }
+
+    #[test]
+    fn lecture_en_echec_liste_gardee_completee_par_les_modeles_recents() {
+        // Cache du PC le 22/12/2026 11h30 : lecture du démarrage en panne réseau, liste de la veille.
+        let gardee: Vec<ModeleListe> = COMPTE_CLAUDE_2212[2..].iter().map(|id| m(id)).collect();
+        let mut c = Catalogue { fetched_at_ms: Some(0), ..Catalogue::default() };
+        c.fournisseurs.insert("anthropic".into(), gardee.clone());
+        c.metadonnees.insert("anthropic".into(), metas_claude_sans_5_6());
+        c.erreurs.insert(
+            "anthropic".into(),
+            "network error: anthropic oauth refresh failed: error sending request for url (https://platform.claude.com/v1/oauth/token)".into(),
+        );
+        calculer(&mut c);
+        verifier_opus_5_6(&c.modeles["anthropic"], "liste gardée");
+        let opus = &c.modeles["anthropic"][0];
+        assert_eq!(opus.reflexion, ["low", "medium", "high", "xhigh", "max"], "réglages de la génération 5.5");
+        assert!(a_relire(&c, &["anthropic"], RESEAU_MS, false), "nouvel essai deux minutes après");
+        // Lecture réussie : la liste du compte fait foi, rien d'ajouté.
+        c.erreurs.clear();
+        calculer(&mut c);
+        assert!(!c.modeles["anthropic"].iter().any(|m| m.id.contains("5-6")));
+        // Jamais lue, sans models.dev : rien de calculé, l'interface garde MODELS (Opus 5.6 compris).
+        let mut vide = Catalogue { fetched_at_ms: Some(0), ..Catalogue::default() };
+        vide.erreurs.insert("anthropic".into(), "network error".into());
+        calculer(&mut vide);
+        assert!(!vide.modeles.contains_key("anthropic"));
+    }
+
+    #[test]
+    fn demarrage_relit_sans_attendre_un_jour() {
+        // Appli relancée cinq minutes après la dernière lecture : la lecture forcée a lieu.
+        let mut lu = Catalogue { fetched_at_ms: Some(1_000), ..Catalogue::default() };
+        lu.fournisseurs.insert("anthropic".into(), vec![m("claude-opus-5-5")]);
+        assert!(a_relire(&lu, &["anthropic"], 1_000 + 300_000, true));
+        assert!(!a_relire(&lu, &["anthropic"], 1_000 + 300_000, false), "sans forcer : une fois par jour");
     }
 }

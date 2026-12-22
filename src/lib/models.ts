@@ -83,6 +83,9 @@ const TOUS: readonly ThinkingLevel[] = ["off", "low", "medium", "high", "xhigh",
 const SANS_ARRET: readonly ThinkingLevel[] = ["low", "medium", "high", "xhigh", "max"];
 
 export const MODELS: ModelEntry[] = [
+  // Opus 5.6 et Sonnet 5.6 (22/12/2026), réglages de la génération 5.5.
+  { value: "anthropic:claude-opus-5-6", provider: "anthropic", label: "Opus 5.6", thinking: SANS_ARRET, defaultThinking: "medium" },
+  { value: "anthropic:claude-sonnet-5-6", provider: "anthropic", label: "Sonnet 5.6", thinking: SANS_ARRET, defaultThinking: "high" },
   { value: "anthropic:claude-fable-5-2", provider: "anthropic", label: "Fable 5.2", thinking: SANS_ARRET, defaultThinking: "high" },
   { value: "anthropic:claude-opus-5-5", provider: "anthropic", label: "Opus 5.5", thinking: SANS_ARRET, defaultThinking: "medium" },
   { value: "anthropic:claude-sonnet-5-5", provider: "anthropic", label: "Sonnet 5.5", thinking: SANS_ARRET, defaultThinking: "high" },

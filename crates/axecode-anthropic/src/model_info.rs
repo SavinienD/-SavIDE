@@ -1,6 +1,6 @@
 use axecode_core::{EffortMode, ModelCapabilities, ModelRef};
 
-pub const MODEL_ID: &str = "claude-opus-5-5";
+pub const MODEL_ID: &str = "claude-opus-5-6";
 pub const MODEL_WINDOW: u32 = 1_000_000;
 pub const MODEL_MAX_OUTPUT: u32 = 128_000;
 
@@ -12,6 +12,19 @@ struct AnthropicModelInfo {
 }
 
 const MODELS: &[AnthropicModelInfo] = &[
+    // Opus 5.6 / Sonnet 5.6 (22/12/2026) : 1 M tokens, 128 k en sortie.
+    AnthropicModelInfo {
+        id: "claude-opus-5-6",
+        context_window: 1_000_000,
+        preferred_window: 900_000,
+        max_output_tokens: 128_000,
+    },
+    AnthropicModelInfo {
+        id: "claude-sonnet-5-6",
+        context_window: 1_000_000,
+        preferred_window: 900_000,
+        max_output_tokens: 128_000,
+    },
     AnthropicModelInfo {
         id: "claude-opus-5-5",
         context_window: 1_000_000,

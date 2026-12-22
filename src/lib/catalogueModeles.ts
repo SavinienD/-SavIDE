@@ -49,15 +49,37 @@ export function nouvelEssaiApres(erreurs: Record<string, string> | null | undefi
   return reseau && essais < ESSAIS_RESEAU_MAX ? NOUVEL_ESSAI_RESEAU_MS : null;
 }
 
-/** Comptes dont la liste n'a pas pu être lue faute d'accès (jeton refusé ou expiré) : un avis par
- *  fournisseur dans le menu des modèles. Les pannes réseau passent sous silence (nouvel essai). */
+/** Comptes dont la liste n'a pas pu être lue : un avis discret par fournisseur dans le menu des
+ *  modèles. Jeton refusé ou expiré : compte à reconnecter. Panne réseau ou autre
+ *  erreur : la liste affichée est l'ancienne, le menu le dit (avant : rien, et Opus 5.6 manquait). */
 export function avisCatalogue(
   erreurs: Record<string, string> | null | undefined,
   titre: (provider: string) => string,
 ): { provider: string; texte: string }[] {
-  return Object.entries(erreurs ?? {})
-    .filter(([, e]) => !erreurReseau(e) && /auth|401|403|unauthori[sz]ed|forbidden|refresh|expired|invalid_grant|token/i.test(e))
-    .map(([provider]) => ({ provider, texte: `${titre(provider)} : compte à reconnecter pour lire ses modèles` }));
+  return Object.entries(erreurs ?? {}).map(([provider, e]) => {
+    const compte = !erreurReseau(e) && /auth|401|403|unauthori[sz]ed|forbidden|refresh|expired|invalid_grant|token/i.test(e);
+    return {
+      provider,
+      texte: compte
+        ? `${titre(provider)} : compte à reconnecter pour lire ses modèles`
+        : `${titre(provider)} : liste non relue${erreurReseau(e) ? " (hors ligne)" : ""}, dernière liste gardée`,
+    };
+  });
+}
+
+/** Menu des modèles ouvert : relire la liste des comptes si la dernière lecture a
+ *  plus d'une heure (le moteur ne relit seul qu'une fois par jour), ou si elle a échoué il y a plus
+ *  de deux minutes. Au démarrage, la lecture est toujours forcée (useCatalogueModeles). */
+export const RELECTURE_MENU_MS = 3_600_000;
+export function relireALOuverture(
+  luLeMs: number | null | undefined,
+  erreurs: Record<string, string> | null | undefined,
+  maintenantMs: number,
+): boolean {
+  if (luLeMs == null) return true;
+  const age = maintenantMs - luLeMs;
+  if (age < 0 || age >= RELECTURE_MENU_MS) return true;
+  return Object.keys(erreurs ?? {}).length > 0 && age >= NOUVEL_ESSAI_RESEAU_MS;
 }
 
 /** Fournisseurs intégrés dont le catalogue est complété. */

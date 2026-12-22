@@ -210,14 +210,61 @@ test("actualisation : nouvel essai rapproché après une panne réseau, jamais a
   assert.equal(C.nouvelEssaiApres(undefined, 0), null);
 });
 
-test("avis du menu : compte à reconnecter, rien pour une panne réseau", () => {
+test("avis du menu : compte à reconnecter, ou liste non relue (ancienne gardée)", () => {
   const titre = (p) => ({ openai: "ChatGPT", anthropic: "Claude" })[p] ?? p;
+  // Une panne réseau n'est plus passée sous silence : la liste affichée est l'ancienne.
   assert.deepEqual(
     C.avisCatalogue({ openai: "auth error: openai oauth refresh failed with 401 Unauthorized", anthropic: "network error: model list failed: error sending request" }, titre),
-    [{ provider: "openai", texte: "ChatGPT\u00a0: compte à reconnecter pour lire ses modèles" }],
+    [
+      { provider: "openai", texte: "ChatGPT\u00a0: compte à reconnecter pour lire ses modèles" },
+      { provider: "anthropic", texte: "Claude\u00a0: liste non relue (hors ligne), dernière liste gardée" },
+    ],
   );
   assert.deepEqual(C.avisCatalogue({ google: "models HTTP 403 Forbidden: PERMISSION_DENIED" }, titre).map((a) => a.provider), ["google"]);
+  assert.deepEqual(C.avisCatalogue({ anthropic: "models HTTP 529 Overloaded" }, titre),
+    [{ provider: "anthropic", texte: "Claude\u00a0: liste non relue, dernière liste gardée" }]);
   assert.deepEqual(C.avisCatalogue(null, titre), []);
+  assert.deepEqual(C.avisCatalogue({}, titre), []);
+});
+
+// Opus 5.6 absent le 22/12/2026 : relecture au démarrage et à l'ouverture du menu.
+test("menu ouvert : liste relue si la dernière lecture a plus d'une heure ou a échoué", () => {
+  const h = C.RELECTURE_MENU_MS;
+  assert.equal(h, 3_600_000);
+  assert.equal(C.relireALOuverture(null, null, 1_000), true, "jamais lue");
+  assert.equal(C.relireALOuverture(0, {}, h - 1), false, "lue il y a moins d'une heure");
+  assert.equal(C.relireALOuverture(0, {}, h), true, "une heure");
+  assert.equal(C.relireALOuverture(10_000, {}, 5_000), true, "horloge revenue en arrière");
+  const reseau = { anthropic: "network error: error sending request" };
+  assert.equal(C.relireALOuverture(0, reseau, C.NOUVEL_ESSAI_RESEAU_MS - 1), false, "pas à chaque ouverture");
+  assert.equal(C.relireALOuverture(0, reseau, C.NOUVEL_ESSAI_RESEAU_MS), true, "échec il y a deux minutes");
+});
+
+test("menu des modèles : relecture à l'ouverture, bouton Actualiser, avis sous le bouton", () => {
+  const menu = fs.readFileSync(path.resolve(__dirname, "../src/components/chat/MenuModeles.tsx"), "utf8");
+  assert.match(menu, /useEffect\(\(\) => \{\s*relireSiAncienne\(\);\s*\}, \[\]\)/);
+  assert.match(menu, /data-action="actualiser-modeles"/);
+  assert.match(menu, /Actualiser la liste/);
+  assert.match(menu, /data-avis-catalogue=\{a\.provider\}/);
+  const hook = fs.readFileSync(path.resolve(__dirname, "../src/lib/useCatalogueModeles.ts"), "utf8");
+  assert.match(hook, /luLe = c\.fetchedAtMs \?\? null;/);
+  assert.match(hook, /export function relireSiAncienne\(\): void \{\s*if \(enCours \|\| !relireALOuverture\(luLe, erreurs, Date\.now\(\)\)\) return;\s*void relireForce\(\);/);
+});
+
+test("liste de repli (sans réseau) : Opus 5.6 en tête, Sonnet 5.6, réglages de la génération 5.5", () => {
+  const M = charger("../src/lib/models.ts").MODELS;
+  const claude = M.filter((m) => m.provider === "anthropic");
+  assert.deepEqual(claude.slice(0, 2).map((m) => [m.value, m.label]),
+    [["anthropic:claude-opus-5-6", "Opus 5.6"], ["anthropic:claude-sonnet-5-6", "Sonnet 5.6"]]);
+  const opus55 = M.find((m) => m.value === "anthropic:claude-opus-5-5");
+  const sonnet55 = M.find((m) => m.value === "anthropic:claude-sonnet-5-5");
+  assert.deepEqual([claude[0].thinking, claude[0].defaultThinking], [opus55.thinking, opus55.defaultThinking]);
+  assert.deepEqual([claude[1].thinking, claude[1].defaultThinking], [sonnet55.thinking, sonnet55.defaultThinking]);
+  // Liste du compte lue : elle remplace le repli, dans l'ordre du moteur (Opus 5.6 défaut en tête).
+  const out = C.completerCatalogue(M, { modeles: { anthropic: [cat("claude-opus-5-6", { label: "Opus 5.6", defaut: true }),
+    cat("claude-sonnet-5-6", { label: "Sonnet 5.6" }), cat("claude-opus-5-5", { label: "Opus 5.5", masque: true })] } });
+  const a = out.filter((m) => m.provider === "anthropic");
+  assert.deepEqual(a.map((m) => [m.value.slice(10), !!m.masque]), [["claude-opus-5-6", false], ["claude-sonnet-5-6", false], ["claude-opus-5-5", true]]);
 });
 
 test("hook : lecture forcée au démarrage, à la connexion, au retour du réseau ; Actualiser relit aussi les détails", () => {

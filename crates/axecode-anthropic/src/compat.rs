@@ -143,10 +143,36 @@ pub fn parse_listed_models(body: &serde_json::Value) -> Vec<ListedModel> {
                 context_window: number("max_input_tokens"),
                 max_output: number("max_tokens"),
                 created: item.get("created_at").and_then(axecode_core::listed_date),
+                efforts: claude_efforts(item),
                 ..ListedModel::new(id)
             })
         })
         .collect()
+}
+
+/// Reasoning levels the Claude API announces for the account
+/// (`capabilities.effort.<level>`, `capabilities.thinking.types.disabled` → `none`): a model
+/// released after the app shows its real levels. Empty when the API does not give efforts.
+fn claude_efforts(item: &serde_json::Value) -> Vec<String> {
+    let caps = &item["capabilities"];
+    let supported = |v: &serde_json::Value| v.get("supported").and_then(serde_json::Value::as_bool) == Some(true);
+    if !supported(&caps["effort"]) {
+        return Vec::new();
+    }
+    let mut efforts = Vec::new();
+    if supported(&caps["thinking"]["types"]["disabled"]) {
+        efforts.push("none".to_string());
+    }
+    for level in ["minimal", "low", "medium", "high", "xhigh", "max"] {
+        if supported(&caps["effort"][level]) {
+            efforts.push(level.to_string());
+        }
+    }
+    if efforts.iter().all(|e| e == "none") {
+        Vec::new()
+    } else {
+        efforts
+    }
 }
 
 /// models of the native provider with the connected account (OAuth)
@@ -217,5 +243,29 @@ mod listed_tests {
         assert_eq!(m.context_window, Some(1_000_000));
         assert_eq!(m.max_output, Some(128_000));
         assert_eq!(m.created.as_deref(), Some("2026-11-09"));
+    }
+
+    #[test]
+    fn claude_efforts_come_from_the_account_capabilities() {
+        // Shape of GET /v1/models on 22/12/2026 (Opus 5.6, Sonnet 4.6, Haiku 4.5).
+        let level = |ok: bool| json!({"supported": ok});
+        let caps = |effort: bool, levels: [bool; 5], disabled: bool| json!({
+            "effort": {"supported": effort, "low": level(levels[0]), "medium": level(levels[1]), "high": level(levels[2]),
+                "xhigh": level(levels[3]), "max": level(levels[4])},
+            "thinking": {"supported": true, "types": {"adaptive": level(true), "disabled": level(disabled)}}
+        });
+        let body = json!({"data": [
+            {"id": "claude-opus-5-6", "display_name": "Claude Opus 5.6", "created_at": "2026-12-21T00:00:00Z",
+                "capabilities": caps(true, [true; 5], false)},
+            {"id": "claude-sonnet-4-6", "capabilities": caps(true, [true, true, true, false, true], true)},
+            {"id": "claude-haiku-4-5-20251001", "capabilities": caps(false, [false; 5], true)},
+            {"id": "claude-old"}
+        ]});
+        let l = parse_listed_models(&body);
+        assert_eq!(l[0].efforts, ["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(l[0].created.as_deref(), Some("2026-12-21"));
+        assert_eq!(l[1].efforts, ["none", "low", "medium", "high", "max"]);
+        assert!(l[2].efforts.is_empty(), "no effort: the app's defaults");
+        assert!(l[3].efforts.is_empty());
     }
 }
