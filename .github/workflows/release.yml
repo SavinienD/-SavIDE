@@ -15,7 +15,35 @@ env:
   CUA_VERSION: "0.73.7"
 
 jobs:
+  # Relance d'une version déjà publiée (tag repoussé, ex. job macOS resté sans runner) : les
+  # plateformes déjà présentes dans le latest.json de la release ne sont pas reconstruites.
+  existant:
+    runs-on: ubuntu-latest
+    outputs:
+      windows: ${{ steps.e.outputs.windows }}
+      linux: ${{ steps.e.outputs.linux }}
+    steps:
+      - id: e
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern latest.json --dir prec 2>/dev/null; then
+            python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import json
+          p = json.load(open("prec/latest.json", encoding="utf-8")).get("platforms", {})
+          print("windows=" + ("oui" if "windows-x86_64" in p else "non"))
+          print("linux=" + ("oui" if "linux-x86_64" in p else "non"))
+          EOF
+          else
+            echo "windows=non" >> "$GITHUB_OUTPUT"
+            echo "linux=non" >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
+
   windows:
+    needs: existant
+    if: ${{ needs.existant.outputs.windows != 'oui' }}
     runs-on: windows-latest
     env:
       CUA_URL: https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.7/cua-driver-rs-0.73.7-windows-x86_64-binary.zip
@@ -88,6 +116,8 @@ jobs:
           if-no-files-found: error
 
   linux:
+    needs: existant
+    if: ${{ needs.existant.outputs.linux != 'oui' }}
     runs-on: ubuntu-22.04
     env:
       CUA_URL: https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.7/cua-driver-rs-0.73.7-linux-x86_64-binary.tar.gz
@@ -237,9 +267,10 @@ jobs:
           if-no-files-found: error
 
   publier:
-    needs: [windows, linux, macos]
-    # Windows suffit pour publier : macOS et Linux sont ajoutés s'ils ont réussi.
-    if: ${{ always() && needs.windows.result == 'success' }}
+    needs: [existant, windows, linux, macos]
+    # Windows suffit pour publier : macOS et Linux sont ajoutés s'ils ont réussi. Relance : Windows
+    # déjà publié et au moins une plateforme nouvelle.
+    if: ${{ always() && (needs.windows.result == 'success' || needs.existant.outputs.windows == 'oui') && (needs.windows.result == 'success' || needs.linux.result == 'success' || needs.macos.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       # Notes de mise à jour (fenêtre « Mise à jour disponible » et corps de la release) : NOTES-MAJ.md du dépôt.
@@ -261,8 +292,12 @@ jobs:
           path: art
 
       - name: latest.json (4 plateformes)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # Relance : latest.json déjà publié, fusionné (les plateformes reconstruites remplacent les anciennes).
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern latest.json --dir prec 2>/dev/null || true
           mkdir -p pub
           find art -type f ! -name 'updater-*.txt' -exec cp {} pub/ \;
           cat art/*/updater-*.txt > plateformes.txt || true
@@ -271,6 +306,8 @@ jobs:
           import json, os, datetime
           tag = os.environ["GITHUB_REF_NAME"]; repo = os.environ["GITHUB_REPOSITORY"]
           plats = {}
+          if os.path.exists("prec/latest.json"):
+              plats.update(json.load(open("prec/latest.json", encoding="utf-8")).get("platforms", {}))
           for ligne in open("plateformes.txt", encoding="utf-8"):
               if not ligne.strip():
                   continue
@@ -292,4 +329,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" pub/* --repo "$GITHUB_REPOSITORY" --title "SavIDE $GITHUB_REF_NAME" --notes-file notes.md
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" pub/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" pub/* --repo "$GITHUB_REPOSITORY" --title "SavIDE $GITHUB_REF_NAME" --notes-file notes.md
+          fi
